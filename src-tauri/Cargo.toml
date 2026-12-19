@@ -1,0 +1,29 @@
+[package]
+name = "a1152-performance"
+version = "0.1.0"
+description = "A1152 Performance pointer console"
+authors = ["Carlos Martinez"]
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "a1152_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+resvg = { version = "0.45.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+winreg = "0.55"
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_Input",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }

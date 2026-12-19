@@ -1,0 +1,459 @@
+<div class="app" [attr.data-frame]="settings?.frame ?? 'black'">
+  <span class="frame-drag" data-tauri-drag-region aria-hidden="true"></span>
+  <div class="crt-frame" [class.standby]="standby">
+    <div class="crt-bezel" aria-hidden="true"></div>
+    <div class="crt-screen" [attr.inert]="standby ? '' : null" [style.filter]="screenFilter">
+      <header class="chrome" data-tauri-drag-region>
+        <span class="drag-handle" data-tauri-drag-region aria-hidden="true"></span>
+        <div class="window-controls">
+          <button class="win-btn close" type="button" aria-label="Close" (click)="closeWindow()">x</button>
+          <button class="win-btn minimize" type="button" aria-label="Minimize" (click)="minimizeWindow()">_</button>
+          <button class="win-btn maximize" type="button" [attr.aria-label]="maximized ? 'Restore' : 'Maximize'" (click)="toggleMaximize()">{{ maximized ? '=' : '□' }}</button>
+        </div>
+        <div class="brand" data-tauri-drag-region>
+          <strong>A1152</strong>
+          <span class="brand-mode">TTY:// POINTER NODE · PERFORMANCE</span>
+        </div>
+        <div class="chrome-gap" data-tauri-drag-region></div>
+        <div class="header-actions">
+          <span class="auth-pill" [class.connected]="keysLive">
+            {{ keysLive ? 'KEYS LIVE' : 'KEYS OFF' }}
+          </span>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside class="rail">
+          <div class="rail-head">
+            @if (settings; as cfg) {
+              <label><span class="eyebrow">Active profile</span>
+                <select [value]="cfg.activeProfileId" (change)="activate(asText($event))">
+                  @for (item of cfg.profiles; track item.id) {
+                    <option [value]="item.id" [selected]="cfg.activeProfileId === item.id">{{ item.name }}</option>
+                  }
+                </select>
+              </label>
+            }
+            <input type="search" aria-label="Find settings" placeholder="Find settings…" [value]="search"
+              (input)="filterSettings(asText($event))" (keydown.escape)="filterSettings('')" (keydown.enter)="openFirstMatch()">
+          </div>
+          <nav class="nav" aria-label="Settings">
+            @for (id of visibleSections; track id; let i = $index) {
+              @if (i === 0 || sections[id].group !== sections[visibleSections[i - 1]].group) {
+                <span class="eyebrow">{{ sections[id].group }}</span>
+              }
+              <button type="button" [class.on]="section === id" [attr.aria-current]="section === id ? 'page' : null" (click)="select(id)">{{ sections[id].title }}</button>
+            } @empty {
+              <p class="note" role="status">No matches. Try “shadow” or “DPI”.</p>
+            }
+          </nav>
+          <div class="rail-foot">
+            <p class="note">{{ devices[0]?.name ?? 'No pointer yet' }}</p>
+          </div>
+        </aside>
+
+        <div class="main">
+          <section class="mast">
+            <div>
+              <h1>{{ copy.title }}</h1>
+              <p class="lede">{{ copy.lede }}</p>
+            </div>
+            <div class="mast-stats">
+              <button type="button" class="hero-stat" (click)="select('speed')"><strong>{{ profile?.speed?.pointerSpeed ?? '–' }}</strong><span>pointer speed</span></button>
+              <button type="button" class="hero-stat" (click)="select('buttons')"><strong>{{ keyLabel(profile?.right?.clickModifier) }}</strong><span>click key</span></button>
+              <button type="button" class="hero-stat" (click)="select('wheel')"><strong>{{ keyLabel(profile?.right?.scrollModifier) }}</strong><span>wheel key</span></button>
+            </div>
+          </section>
+
+          <div class="stage" #stage>
+            <p class="status-line" role="status">{{ status }}</p>
+            @if (settings; as cfg) {
+              @if (activeOf(cfg); as p) {
+              @switch (section) {
+                @case ('overview') {
+                  <div class="split">
+                    <section class="panel">
+                      <div class="section-heading"><h2>Manage profiles</h2><span class="count">{{ cfg.profiles.length }}/8</span></div>
+                      <div class="profile-tools">
+                        <div class="token-row">
+                          @for (item of cfg.profiles; track item.id) {
+                            <button type="button" [attr.aria-pressed]="item.id === cfg.activeProfileId" (click)="activate(item.id)">{{ item.name }}</button>
+                          }
+                        </div>
+                        <div class="profile-links">
+                          <button type="button" (click)="select('cursor')">Cursor <strong><span>{{ p.cursor.scheme }}</span> · {{ cursorSizes[p.cursor.size - 1] }} px</strong></button>
+                          <button type="button" (click)="select('speed')">Pointer speed <strong>{{ p.speed.pointerSpeed }}/20 · {{ p.speed.curve }}</strong></button>
+                          <button type="button" (click)="select('buttons')">Right-click key <strong>{{ keyLabel(p.right.clickModifier) }}</strong></button>
+                          <button type="button" (click)="select('wheel')">Scroll per notch <strong>{{ p.speed.scrollPage ? 'One page' : p.speed.scrollLines + ' lines' }}</strong></button>
+                        </div>
+                        <div class="inline-add">
+                          <label>New from {{ p.name }}
+                            <input name="draftName" [value]="draftName" (input)="draftName = asText($event)" placeholder="Profile name" maxlength="32" autocomplete="off">
+                          </label>
+                          <button type="button" (click)="addProfile()" [disabled]="!draftName.trim() || cfg.profiles.length >= 8">Save copy</button>
+                          <button type="button" (click)="removeProfile()" [disabled]="cfg.profiles.length < 2">Remove</button>
+                        </div>
+                      </div>
+                    </section>
+                    <section class="panel">
+                      <div class="section-heading"><h2>Connected devices</h2><span class="count">{{ devices.length }}</span></div>
+                      @if (!devices.length) {
+                        <p class="empty">No mouse is reporting. The profile still drives Windows when you apply it.</p>
+                      } @else {
+                        @for (device of devices; track device.id) {
+                          <article class="device">
+                            <strong>{{ device.name }}</strong>
+                            <p>{{ device.id }} @if (device.a1152) { <span class="tag">A1152</span> }</p>
+                          </article>
+                        }
+                      }
+                      @if (!namedA1152) {
+                        <p class="note">No device reported the name A1152. Speed, cursor, and the click key still apply to the Windows pointer.</p>
+                      }
+                      <p class="note">Windows speed is {{ system?.pointerSpeed ?? '–' }}, curve {{ system?.curve ?? '–' }}.</p>
+                      @if (drift) { <p class="warn">The live pointer does not match {{ p.name }} yet.</p> }
+                      <div class="actions">
+                        <button type="button" (click)="commit()">Apply {{ p.name }}</button>
+                      </div>
+                    </section>
+                  </div>
+                  <section class="panel">
+                    <div class="section-heading"><h2>Session</h2><span class="count">{{ session?.lastKind ?? 'idle' }}</span></div>
+                    <p>{{ session?.lastDetail || 'Pick a click key and a wheel key.' }}</p>
+                    @if (session?.hookError) { <p class="warn">{{ session?.hookError }}</p> }
+                    <ul class="event-log">
+                      @for (line of log; track line.id) { <li><b>{{ line.kind }}</b><span>{{ line.detail }}</span></li> }
+                      @if (!log.length) { <li><b>ready</b><span>A left click that becomes a right click shows up here.</span></li> }
+                    </ul>
+                  </section>
+                }
+                @case ('buttons') {
+                  <div class="split settings-pair">
+                    <div>
+                      <section class="panel settings-panel">
+                        <div class="section-heading"><h2>Right-click shortcut</h2></div>
+                        <p class="note">Hold a key while you left-click or drag to use the right button instead. The app must be open.</p>
+                        <div class="token-row" role="group" aria-label="Right-click key">
+                          @for (option of keys; track option.id) {
+                            <button type="button" [attr.aria-pressed]="p.right.clickModifier === option.id" (click)="clickKey(option.id)">{{ option.label }}</button>
+                          }
+                        </div>
+                        @if (clickWarning) { <p class="warn">{{ clickWarning }}</p> }
+                        @else { <p class="note">Left click keeps its normal behavior.</p> }
+                      </section>
+                      <section class="panel settings-panel">
+                        <div class="section-heading"><h2>Click timing & drag</h2></div>
+                        <label class="slider"><span>Double-click time <output>{{ p.productivity.doubleClickMs }} ms</output></span>
+                          <input type="range" min="100" max="900" step="10" [value]="p.productivity.doubleClickMs" (input)="range('doubleClick', $event)">
+                        </label>
+                        <label class="slider"><span>Drag threshold <output>{{ p.productivity.dragPx }} px</output></span>
+                          <input type="range" min="1" max="32" step="1" [value]="p.productivity.dragPx" (input)="range('drag', $event)">
+                        </label>
+                        <div class="actions"><button type="button" (click)="calMode = 'double'; select('calibrate')">Test double-click timing</button></div>
+                      </section>
+                    </div>
+                    <div>
+                      <section class="panel settings-panel">
+                        <div class="section-heading"><h2>Middle click</h2></div>
+                        <div class="choices">
+                          @for (option of middles; track option.id) {
+                            <label class="choice" [class.on]="p.productivity.middleAction === option.id">
+                              <input type="radio" name="middle" [checked]="p.productivity.middleAction === option.id" (change)="middle(option.id)">
+                              <strong>{{ option.label }}</strong>
+                              <span>{{ option.note }}</span>
+                            </label>
+                          }
+                        </div>
+                      </section>
+                      <section class="panel settings-panel">
+                        <div class="section-heading"><h2>Side squeeze</h2></div>
+                        <p class="note">Both side squeezes send the same button. This mouse reports one squeeze, not a separate left and right squeeze.</p>
+                        <div class="choices">
+                          @for (option of squeezes; track option.id) {
+                            <label class="choice" [class.on]="(p.productivity.squeezeAction || 'system') === option.id">
+                              <input type="radio" name="squeeze" [checked]="(p.productivity.squeezeAction || 'system') === option.id" (change)="squeeze(option.id)">
+                              <strong>{{ option.label }}</strong>
+                              <span>{{ option.note }}</span>
+                            </label>
+                          }
+                        </div>
+                      </section>
+                    </div>
+                  </div>
+                }
+                @case ('wheel') {
+                  <div class="split settings-pair">
+                    <section class="panel settings-panel">
+                      <div class="section-heading"><h2>Normal scrolling</h2></div>
+                      <label class="slider"><span>Lines per notch <output>{{ p.speed.scrollPage ? 'page' : p.speed.scrollLines }}</output></span>
+                        <input type="range" min="1" max="30" step="1" [value]="p.speed.scrollLines" [disabled]="p.speed.scrollPage" (input)="range('lines', $event)">
+                      </label>
+                      <label class="check-label"><input type="checkbox" [checked]="p.speed.scrollPage" (change)="flag('page', $event)"> Scroll one page per notch</label>
+                      <label class="check-label"><input type="checkbox" [checked]="p.speed.naturalScroll" (change)="flag('natural', $event)"> Natural scrolling while the app is open</label>
+                    </section>
+                    <section class="panel settings-panel">
+                      <div class="section-heading"><h2>Wheel shortcuts</h2></div>
+                      <p class="note">Hold the selected key while scrolling or tilting the wheel. Choose None to turn shortcuts off.</p>
+                      <div class="token-row" role="group" aria-label="Wheel key">
+                        @for (option of keys; track option.id) {
+                          <button type="button" [attr.aria-pressed]="p.right.scrollModifier === option.id" (click)="scrollKey(option.id)">{{ option.label }}</button>
+                        }
+                      </div>
+                      @if (sameKey) { <p class="note">This key also turns a left click into a right click.</p> }
+                      <label>Scroll up and down
+                        <select [value]="p.right.scrollVertical" (change)="scrollVertical(asScroll($event))">
+                          @for (option of scrolls; track option.id) { <option [value]="option.id" [selected]="p.right.scrollVertical === option.id">{{ option.label }}</option> }
+                        </select>
+                        <span class="note">{{ axisNote('vertical') }}</span>
+                      </label>
+                      <label>Tilt left and right
+                        <select [value]="p.right.scrollHorizontal" (change)="scrollHorizontal(asScroll($event))">
+                          @for (option of scrolls; track option.id) { <option [value]="option.id" [selected]="p.right.scrollHorizontal === option.id">{{ option.label }}</option> }
+                        </select>
+                        <span class="note">{{ axisNote('horizontal') }}</span>
+                      </label>
+                    </section>
+                  </div>
+                }
+                @case ('speed') {
+                  <div class="split settings-pair">
+                    <section class="panel settings-panel">
+                      <div class="section-heading"><h2>Pointer movement</h2><span class="count">Windows</span></div>
+                      <label class="slider"><span>Pointer speed <output>{{ p.speed.pointerSpeed }}/20</output></span>
+                        <input type="range" min="1" max="20" step="1" [value]="p.speed.pointerSpeed" (input)="range('speed', $event)">
+                      </label>
+                      <span class="settings-label">Acceleration</span>
+                      <div class="choices">
+                        @for (option of curves; track option.id) {
+                          <label class="choice" [class.on]="p.speed.curve === option.id">
+                            <input type="radio" name="curve" [checked]="p.speed.curve === option.id" (change)="curve(option.id)">
+                            <strong>{{ option.label }}</strong>
+                            <span>{{ option.note }}</span>
+                          </label>
+                        }
+                      </div>
+                      <div class="actions"><button type="button" (click)="calMode = 'line'; select('calibrate')">Test pointer tracking</button></div>
+                    </section>
+                    <section class="panel settings-panel">
+                      <div class="section-heading"><h2>Sensor profile</h2><span class="count">Saved only</span></div>
+                      <p class="note">These preferences are saved with the profile, not sent to the mouse.</p>
+                      <span class="settings-label">DPI stage</span>
+                      <div class="token-row">
+                        @for (stage of dpiStages; track stage) {
+                          <button type="button" [attr.aria-pressed]="p.speed.dpi === stage" (click)="dpi(stage)">{{ stage }}</button>
+                        }
+                      </div>
+                      <span class="settings-label">Polling rate</span>
+                      <div class="token-row">
+                        @for (rate of pollRates; track rate) {
+                          <button type="button" [attr.aria-pressed]="p.speed.pollingHz === rate" (click)="polling(rate)">{{ rate }} Hz</button>
+                        }
+                      </div>
+                      <span class="settings-label">Surface</span>
+                      <div class="token-row">
+                        @for (option of surfaces; track option.id) {
+                          <button type="button" [attr.aria-pressed]="p.sensor.surface === option.id" (click)="surface(option.id)">{{ option.label }}</button>
+                        }
+                      </div>
+                      <span class="settings-label">Lift-off distance</span>
+                      <div class="token-row">
+                        @for (option of lifts; track option.id) {
+                          <button type="button" [attr.aria-pressed]="p.sensor.liftOff === option.id" (click)="lift(option.id)">{{ option.label }}</button>
+                          @if (p.sensor.liftOff === option.id) { <span class="note lift-note">{{ option.note }}</span> }
+                        }
+                      </div>
+                      <label class="slider"><span>Sensor angle <output>{{ p.sensor.angleDeg }}°</output></span>
+                        <input type="range" min="-30" max="30" step="1" [value]="p.sensor.angleDeg" (input)="range('angle', $event)">
+                      </label>
+                      <label class="check-label"><input type="checkbox" [checked]="p.sensor.angleSnap" (change)="flag('snapAngle', $event)"> Angle snap</label>
+                    </section>
+                  </div>
+                }
+                @case ('cursor') {
+                  @let theme = previewTheme(p.cursor.scheme);
+                  @let pixels = cursorSizes[p.cursor.size - 1];
+                  @let mac = p.cursor.scheme === 'mac';
+                  <div class="split cursor-layout">
+                    <section class="panel">
+                      <div class="section-heading"><h2>Office sets</h2><span class="count">14 roles per set</span></div>
+                      <div class="choices cursor-options">
+                        @for (option of schemes; track option.id) {
+                          <label class="choice cursor-option" [class.on]="p.cursor.scheme === option.id">
+                            <input type="radio" name="scheme" [checked]="p.cursor.scheme === option.id" (change)="scheme(option.id)">
+                            <svg aria-hidden="true" viewBox="-4 0 32 32" width="36" height="36">
+                              <path [attr.d]="option.arrow" [attr.fill]="option.fill" [attr.stroke]="option.edge" stroke-width="2.4" stroke-linejoin="round" paint-order="stroke fill"/>
+                              @if (option.facet) { <path [attr.d]="option.facet" [attr.fill]="option.accent"/> }
+                            </svg>
+                            <strong>{{ option.label }}</strong>
+                          </label>
+                        }
+                      </div>
+                      <h2 class="settings-label">Windows presets</h2>
+                      <div class="choices cursor-options">
+                        @for (option of windowsPresets; track option.id) {
+                          <label class="choice" [class.on]="p.cursor.scheme === option.id">
+                            <input type="radio" name="scheme" [checked]="p.cursor.scheme === option.id" (change)="scheme(option.id)">
+                            <strong>{{ option.label }}</strong>
+                            <span>{{ option.note }}</span>
+                          </label>
+                        }
+                      </div>
+                    </section>
+                    <section class="panel cursor-controls">
+                      <div class="section-heading"><h2>Preview</h2><span class="count">{{ theme.label }}</span></div>
+                      <div class="cursor-stage" aria-hidden="true" [class.raised]="p.cursor.shadow" [style.--size]="pixels + 'px'">
+                        @for (surface of ['light', 'dark']; track surface) {
+                          <div [class]="surface">
+                            <svg viewBox="-4 0 32 32">
+                              <path [attr.d]="theme.arrow" [attr.fill]="theme.fill" [attr.stroke]="theme.edge"/>
+                              @if (theme.facet) { <path [attr.d]="theme.facet" [attr.fill]="theme.accent"/> }
+                            </svg>
+                            <svg viewBox="0 0 32 32">
+                              <path [attr.d]="artwork.ibeam" [attr.fill]="theme.fill" [attr.stroke]="theme.edge"/>
+                            </svg>
+                            <svg viewBox="0 0 32 32">
+                              <path [attr.d]="artwork.hand" [attr.fill]="mac ? theme.edge : theme.fill" [attr.stroke]="mac ? theme.fill : theme.edge"/>
+                              <path [attr.d]="artwork.fingers" fill="none" [attr.stroke]="mac ? theme.fill : theme.edge" stroke-width="1.15" stroke-linecap="round"/>
+                            </svg>
+                          </div>
+                        }
+                      </div>
+                      <label class="slider"><span>Size <output>{{ pixels }} px</output></span>
+                        <input type="range" min="1" [max]="cursorSizes.length" step="1" [value]="p.cursor.size" [attr.aria-valuetext]="pixels + ' pixels'" (input)="range('size', $event)">
+                      </label>
+                      <label class="slider"><span>Trails <output>{{ p.cursor.trails === 0 ? 'off' : p.cursor.trails }}</output></span>
+                        <input type="range" min="0" max="7" step="1" [value]="p.cursor.trails" (input)="range('trails', $event)">
+                      </label>
+                      <label class="check-label"><input type="checkbox" [checked]="p.cursor.shadow" (change)="flag('shadow', $event)"> Pointer shadow</label>
+                      <label class="check-label"><input type="checkbox" [checked]="p.cursor.snapToDefault" (change)="flag('snap', $event)"> Snap to the default button</label>
+                      <label class="check-label"><input type="checkbox" [checked]="p.cursor.hideWhileTyping" (change)="flag('hide', $event)"> Hide the pointer while typing</label>
+                    </section>
+                  </div>
+                }
+                @case ('calibrate') {
+                  <div class="token-row">
+                    <button type="button" [attr.aria-pressed]="calMode === 'hold'" (click)="pickCal('hold')">Hold</button>
+                    <button type="button" [attr.aria-pressed]="calMode === 'double'" (click)="pickCal('double')">Double-click</button>
+                    <button type="button" [attr.aria-pressed]="calMode === 'line'" (click)="pickCal('line')">Line</button>
+                    <button type="button" [attr.aria-pressed]="calMode === 'circle'" (click)="pickCal('circle')">Circle</button>
+                    <button type="button" [attr.aria-pressed]="calMode === 'distance'" (click)="pickCal('distance')">100 mm</button>
+                  </div>
+                  @switch (calMode) {
+                    @case ('hold') {
+                      <section class="panel">
+                        <div class="section-heading"><h2>Click versus hold</h2><span class="count">{{ samples.length }}</span></div>
+                        <div class="lab-pad" (contextmenu)="$event.preventDefault()" (pointerdown)="rightDown($event)" (pointerup)="rightUp($event)">
+                          Right-click this pad. A short press and a hold both count. Set the right-click shortcut under Buttons & clicks.
+                        </div>
+                        <ul class="event-log">
+                          @for (sample of samples; track $index) {
+                            <li><b>{{ sample < p.right.holdThresholdMs ? 'click' : 'hold' }}</b><span>{{ sample }} ms</span></li>
+                          }
+                        </ul>
+                        <div class="actions">
+                          <button type="button" class="primary" [disabled]="suggestedHold() == null" (click)="useHold()">Use {{ suggestedHold() ?? '–' }} ms</button>
+                          <span class="note">Current threshold {{ p.right.holdThresholdMs }} ms.</span>
+                        </div>
+                      </section>
+                    }
+                    @case ('double') {
+                      <section class="panel">
+                        <div class="section-heading"><h2>Double-click</h2></div>
+                        <div class="lab-pad" (pointerdown)="leftPad($event)">Click twice, the way you naturally double-click.</div>
+                        <p>{{ measuredDouble == null ? 'No pair yet.' : ('Gap ' + measuredDouble + ' ms. Windows would use ' + doubleSuggestion + ' ms.') }}</p>
+                        <button type="button" class="primary" [disabled]="measuredDouble == null" (click)="useDouble()">Use this timing</button>
+                      </section>
+                    }
+                    @case ('line') {
+                      <section class="panel">
+                        <div class="section-heading"><h2>Straight line</h2><span class="count">{{ lineScore == null ? '–' : lineScore }}</span></div>
+                        <canvas #track class="track" (pointerdown)="trackDown($event)" (pointermove)="trackMove($event)" (pointerup)="trackUp()"></canvas>
+                        <p class="note">{{ lineAdvice() }}</p>
+                        <button type="button" [disabled]="lineScore == null" (click)="keepScore()">Keep this score</button>
+                      </section>
+                    }
+                    @case ('circle') {
+                      <section class="panel">
+                        <div class="section-heading"><h2>Circle</h2><span class="count">{{ lineScore == null ? '–' : lineScore }}</span></div>
+                        <canvas #track class="track" (pointerdown)="trackDown($event)" (pointermove)="trackMove($event)" (pointerup)="trackUp()"></canvas>
+                        <p class="note">{{ lineAdvice() }}</p>
+                        <button type="button" [disabled]="lineScore == null" (click)="keepScore()">Keep this score</button>
+                      </section>
+                    }
+                    @case ('distance') {
+                      <section class="panel">
+                        <div class="section-heading"><h2>100 mm sweep</h2></div>
+                        <canvas #track class="track" (pointerdown)="sweepDown($event)" (pointermove)="sweepMove($event)" (pointerup)="sweepUp($event)"></canvas>
+                        <p>Hold the left button, move the mouse 100 mm along the desk, then release. Pointer travel: {{ sweepPixels == null ? '–' : sweepPixels + ' px' }}.</p>
+                        <p class="note">Estimated sensor rate {{ estimatedCpi() ?? '–' }} CPI. Nearest stage {{ nearestStage() }}.</p>
+                        @if (p.speed.curve !== 'flat') { <p class="warn">Acceleration is on, so this estimate is rough. Flat makes it more honest.</p> }
+                        <button type="button" [disabled]="sweepPixels == null" (click)="keepDpi()">Save nearest DPI stage</button>
+                      </section>
+                    }
+                  }
+                }
+                @case ('appearance') {
+                  <div class="split settings-pair">
+                    <section class="panel settings-panel">
+                      <div class="section-heading"><h2>Appearance</h2></div>
+                      <span class="settings-label">Frame</span>
+                      <div class="choices frame-choices">
+                        @for (option of frames; track option.id) {
+                          <label class="choice" [class.on]="cfg.frame === option.id">
+                            <input type="radio" name="frame" [checked]="cfg.frame === option.id" (change)="frame(option.id)">
+                            <strong><span class="frame-swatch" [attr.data-frame]="option.id"></span>{{ option.label }}</strong>
+                          </label>
+                        }
+                      </div>
+                      <span class="settings-label">Accent color</span>
+                      <div class="choices">
+                        @for (option of accents; track option.id) {
+                          <label class="choice" [class.on]="cfg.accent === option.id">
+                            <input type="radio" name="accent" [checked]="cfg.accent === option.id" (change)="accent(option.id)">
+                            <strong><span class="swatch" [attr.data-accent]="option.id">████</span>{{ option.label }}</strong>
+                            <span>{{ option.note }}</span>
+                          </label>
+                        }
+                      </div>
+                    </section>
+                    <div>
+                      <section class="panel settings-panel">
+                        <div class="section-heading"><h2>Startup</h2></div>
+                        <label class="check-label"><input type="checkbox" [checked]="cfg.startWithWindows" (change)="flag('autostart', $event)"> Start A1152 Performance when you sign in</label>
+                        <p class="note">Click and wheel shortcuts need the desktop app to stay open.</p>
+                      </section>
+                      <section class="panel settings-panel">
+                        <div class="section-heading"><h2>Display</h2></div>
+                        <label class="slider"><span>Brightness <output>{{ cfg.brightness }}%</output></span>
+                          <input type="range" min="70" max="130" step="10" [value]="cfg.brightness" (input)="brightness(+asText($event))">
+                        </label>
+                        <div class="actions"><button type="button" (click)="brightness(100); accent('amber')">Reset brightness and color</button></div>
+                      </section>
+                    </div>
+                  </div>
+                }
+              }
+            } @else {
+              <p class="empty">Reading the pointer…</p>
+            }
+            }
+          </div>
+        </div>
+      </div>
+      <div class="crt-glass" aria-hidden="true"></div>
+    </div>
+    <div class="crt-badge" data-tauri-drag-region aria-hidden="true"><span>A1152</span></div>
+  </div>
+  <div class="crt-base" role="group" aria-label="Monitor controls">
+    <button type="button" title="Appearance" aria-label="Appearance" [disabled]="standby" (click)="select('appearance')">≡</button>
+    <fieldset [disabled]="standby">
+      <span class="rocker">
+        <button type="button" title="Dim screen" aria-label="Dim screen" [disabled]="(settings?.brightness ?? 100) <= 70" (click)="brightness((settings?.brightness ?? 100) - 10)">−</button>
+        <button type="button" title="Brighten screen" aria-label="Brighten screen" [disabled]="(settings?.brightness ?? 100) >= 130" (click)="brightness((settings?.brightness ?? 100) + 10)">+</button>
+      </span>
+      <button type="button" title="Reset brightness and phosphor" aria-label="Reset brightness and phosphor" (click)="brightness(100); accent('amber')">↺</button>
+    </fieldset>
+    <span class="crt-led" aria-hidden="true"></span>
+    <button type="button" class="crt-power" [attr.aria-label]="standby ? 'Wake display' : 'Put display in standby'" (click)="standby = !standby">⏻</button>
+  </div>
+</div>

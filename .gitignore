@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.angular/
+target/
+src-tauri/target/
+src-tauri/gen/
+frontend/dist/
+*.log

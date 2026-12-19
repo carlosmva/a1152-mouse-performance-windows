@@ -1,0 +1,13 @@
+{
+  "name": "a1152-performance",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "tauri dev",
+    "build": "tauri build",
+    "ui": "npm --prefix frontend start"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0"
+  }
+}
