@@ -22,11 +22,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::profile::Profile;
+use crate::tab_target::TabDetector;
 
 const MARK: usize = 0xA1152;
 const WM_RBUTTONDBLCLK: u32 = 0x0206;
 const WM_APP_PERFORM: u32 = WM_APP + 1;
 const WM_APP_RECONFIG: u32 = WM_APP + 2;
+const WM_APP_END_SWITCH: u32 = WM_APP + 3;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static NATURAL: AtomicBool = AtomicBool::new(false);
@@ -37,6 +39,7 @@ static CLICK_KIND: AtomicU32 = AtomicU32::new(0);
 static PHYS: AtomicU32 = AtomicU32::new(0);
 static SYNTH_RIGHT: AtomicBool = AtomicBool::new(false);
 static SCROLL: AtomicBool = AtomicBool::new(false);
+static SWITCH_TRIGGER: AtomicU32 = AtomicU32::new(0);
 static FAST: Mutex<Vec<Plan>> = Mutex::new(Vec::new());
 static RELEASED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -249,6 +252,8 @@ enum Plan {
     Wheel(i32),
     HWheel(i32),
     Tap(Vec<u16>),
+    Switch { reverse: bool, hold: bool },
+    EndSwitch,
 }
 
 struct Outbound {
@@ -320,8 +325,9 @@ fn lock() -> std::sync::MutexGuard<'static, Global> {
 }
 
 fn input_thread(app: AppHandle, inbound: mpsc::Receiver<Outbound>) {
+    let mut switcher = Switcher::default();
     while let Ok(job) = inbound.recv() {
-        perform(&job.plans);
+        perform(&job.plans, &mut switcher);
         if job.events.is_empty() {
             continue;
         }
@@ -333,6 +339,7 @@ fn input_thread(app: AppHandle, inbound: mpsc::Receiver<Outbound>) {
             }
         });
     }
+    switcher.finish();
 }
 
 fn hook_thread(ready: mpsc::Sender<u32>, outbound: mpsc::Sender<Outbound>) {
@@ -353,7 +360,7 @@ fn hook_thread(ready: mpsc::Sender<u32>, outbound: mpsc::Sender<Outbound>) {
             }
             match message.message {
                 WM_TIMER | WM_APP_RECONFIG => sync_install(&mut installed, &mut keys),
-                WM_APP_PERFORM => {}
+                WM_APP_PERFORM | WM_APP_END_SWITCH => {}
                 _ => {
                     let _ = windows::Win32::UI::WindowsAndMessaging::TranslateMessage(&message);
                     let _ = windows::Win32::UI::WindowsAndMessaging::DispatchMessageW(&message);
@@ -365,7 +372,9 @@ fn hook_thread(ready: mpsc::Sender<u32>, outbound: mpsc::Sender<Outbound>) {
                 let mut global = lock();
                 std::mem::take(&mut global.queued)
             });
-            if message.message != WM_APP_PERFORM {
+            if message.message == WM_APP_END_SWITCH {
+                plans.push(Plan::EndSwitch);
+            } else if message.message != WM_APP_PERFORM {
                 plans.extend(on_timer(GetTickCount()));
             }
             let events = {
@@ -705,15 +714,15 @@ fn on_move(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> bool {
 }
 
 fn on_wheel(global: &mut Global, plans: &mut Vec<Plan>, delta: i32, now: u32, vertical: bool) -> bool {
-    let modifier = global.config.scroll_modifier.clone();
-    if keys_down(&modifier) {
-        let action = if vertical { global.config.scroll_vertical.clone() } else { global.config.scroll_horizontal.clone() };
+    if keys_down(&global.config.scroll_modifier) {
+        let action = if vertical { &global.config.scroll_vertical } else { &global.config.scroll_horizontal };
         if action != "none" {
-            map_scroll(global, plans, &action, delta, vertical);
+            map_scroll(global, plans, action, delta, vertical);
             if elapsed(now, global.last_scroll_emit) >= 80 {
                 global.last_scroll_emit = now;
                 let axis = if vertical { "up and down" } else { "left and right" };
-                note(global, "scroll", 0, &format!("Wheel {axis}: {action}."));
+                let detail = format!("Wheel {axis}: {action}.");
+                note(global, "scroll", 0, &detail);
             }
             return true;
         }
@@ -728,13 +737,7 @@ fn on_wheel(global: &mut Global, plans: &mut Vec<Plan>, delta: i32, now: u32, ve
     let promoted = matches!(&global.gesture, Gesture::Right(right) if right.promoted);
     if promoted && global.config.scroll_action != "none" {
         match global.config.scroll_action.as_str() {
-            "tabs" => {
-                let mut keys = vec![VK_CONTROL.0, VK_TAB.0];
-                if delta < 0 {
-                    keys.insert(1, VK_SHIFT.0);
-                }
-                plans.push(Plan::Tap(without_held(&keys, &global.keys)));
-            }
+            "tabs" => plans.push(Plan::Switch { reverse: delta < 0, hold: false }),
             "volume" => {
                 let key = if delta > 0 { VK_VOLUME_UP.0 } else { VK_VOLUME_DOWN.0 };
                 plans.push(Plan::Tap(vec![key]));
@@ -767,14 +770,11 @@ fn on_wheel(global: &mut Global, plans: &mut Vec<Plan>, delta: i32, now: u32, ve
     false
 }
 
-fn map_scroll(global: &mut Global, plans: &mut Vec<Plan>, action: &str, delta: i32, vertical: bool) {
+fn map_scroll(global: &Global, plans: &mut Vec<Plan>, action: &str, delta: i32, vertical: bool) {
     match action {
         "tabs" => {
-            let mut keys = vec![VK_CONTROL.0, VK_TAB.0];
-            if delta < 0 {
-                keys.insert(1, VK_SHIFT.0);
-            }
-            plans.push(Plan::Tap(missing(&keys, &global.keys)));
+            SWITCH_TRIGGER.store(click_kind(&global.config.scroll_modifier), Ordering::Release);
+            plans.push(Plan::Switch { reverse: delta < 0, hold: true });
         }
         "volume" => {
             let key = if delta > 0 { VK_VOLUME_UP.0 } else { VK_VOLUME_DOWN.0 };
@@ -923,6 +923,9 @@ fn take_reset(global: &mut Global) -> Vec<Plan> {
     global.squeeze_at = None;
     global.gesture = Gesture::Idle;
     let mut plans = release_keys(global);
+    if SWITCH_TRIGGER.swap(0, Ordering::AcqRel) != 0 {
+        plans.push(Plan::EndSwitch);
+    }
     if global.synthetic_right {
         global.synthetic_right = false;
         plans.push(Plan::RightUp);
@@ -983,9 +986,78 @@ fn note(global: &mut Global, kind: &str, duration: u32, detail: &str) {
     });
 }
 
-fn perform(plans: &[Plan]) {
+#[derive(Default)]
+struct Switcher {
+    detector: TabDetector,
+    choosing_window: bool,
+    owns_alt: bool,
+}
+
+impl Switcher {
+    fn step(&mut self, reverse: bool, hold: bool) {
+        // The task switcher itself may become foreground between notches.
+        let tabs = if self.choosing_window {
+            false
+        } else {
+            let Some(tabs) = self.detector.foreground_has_tabs() else { return };
+            tabs
+        };
+        let mut inputs = [INPUT::default(); 20];
+        let mut count = 0;
+        let keep_alt = switch_chord(tabs, reverse, hold, read_physical(), |key, up| {
+            inputs[count] = keyboard_input(key, up);
+            count += 1;
+        });
+        let sent = unsafe { SendInput(&inputs[..count], std::mem::size_of::<INPUT>() as i32) };
+        if sent != 0 {
+            self.owns_alt |= keep_alt;
+            self.choosing_window = !tabs && hold;
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.owns_alt && PHYS.load(Ordering::Acquire) & key_bit(0xA4) == 0 {
+            key_input(0xA4, true);
+        }
+        self.owns_alt = false;
+        self.choosing_window = false;
+    }
+}
+
+// Send the entire chord in one batch. In particular, leaving Ctrl down during
+// Alt+Tab opens Windows' sticky Ctrl+Alt+Tab switcher instead of normal cycling.
+fn switch_chord(tabs: bool, reverse: bool, hold: bool, down: u32, mut emit: impl FnMut(u16, bool)) -> bool {
+    let primary = if tabs { 0xA2 } else { 0xA4 }; // Left Ctrl or left Alt.
+    let group = if tabs { 2 } else { 4 };
+    let required = group | u32::from(reverse);
+    let held = |index: usize| down & (1 << index) != 0;
+    let mut groups = 0;
+    for (index, (_, kind)) in PHYS_KEYS.iter().enumerate() {
+        if held(index) { groups |= kind; }
+    }
+    let press_primary = groups & group == 0;
+    let press_shift = reverse && groups & 1 == 0;
+    if press_primary { emit(primary, false); }
+    for (index, &(key, kind)) in PHYS_KEYS.iter().enumerate() {
+        if held(index) && required & kind == 0 { emit(key, true); }
+    }
+    if press_shift { emit(VK_SHIFT.0, false); }
+    emit(VK_TAB.0, false);
+    emit(VK_TAB.0, true);
+    if press_shift { emit(VK_SHIFT.0, true); }
+    let keep_alt = !tabs && hold && press_primary;
+    if press_primary && !keep_alt { emit(primary, true); }
+    for (index, &(key, kind)) in PHYS_KEYS.iter().enumerate() {
+        if held(index) && required & kind == 0 { emit(key, false); }
+    }
+    keep_alt
+}
+
+fn perform(plans: &[Plan], switcher: &mut Switcher) {
     for plan in plans {
         match plan {
+            Plan::Switch { reverse, hold } => switcher.step(*reverse, *hold),
+            Plan::EndSwitch => switcher.finish(),
             Plan::KeyDown(key) => key_input(*key, false),
             Plan::KeyUp(key) => key_input(*key, true),
             Plan::RightDown => mouse_button(MOUSEEVENTF_RIGHTDOWN, 0),
@@ -1009,14 +1081,20 @@ fn perform(plans: &[Plan]) {
 }
 
 fn key_input(key: u16, up: bool) {
+    unsafe {
+        let _ = SendInput(&[keyboard_input(key, up)], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn keyboard_input(key: u16, up: bool) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS(0);
     if up {
         flags |= KEYEVENTF_KEYUP;
     }
-    if matches!(key, 0x25 | 0x27 | 0x5B) {
+    if matches!(key, 0x25 | 0x27 | 0x5B | 0x5C | 0xA3 | 0xA5) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
-    let input = INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -1027,9 +1105,6 @@ fn key_input(key: u16, up: bool) {
                 dwExtraInfo: MARK,
             },
         },
-    };
-    unsafe {
-        let _ = SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
     }
 }
 
@@ -1189,6 +1264,11 @@ unsafe extern "system" fn key_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
                         PHYS.fetch_or(bit, Ordering::AcqRel);
                     } else {
                         PHYS.fetch_and(!bit, Ordering::AcqRel);
+                        let trigger = SWITCH_TRIGGER.load(Ordering::Acquire);
+                        if trigger != 0 && !click_held(trigger) {
+                            SWITCH_TRIGGER.store(0, Ordering::Release);
+                            post(THREAD_ID.load(Ordering::Acquire), WM_APP_END_SWITCH);
+                        }
                     }
                 }
             }
@@ -1272,4 +1352,47 @@ fn elapsed(now: u32, then: u32) -> u32 {
 
 fn due(now: u32, at: u32) -> bool {
     now.wrapping_sub(at) < 0x8000_0000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_chords_isolate_the_shortcut_and_restore_both_sides() {
+        for tabs in [false, true] {
+            for reverse in [false, true] {
+                for initial in 0..256 {
+                    let mut down = initial;
+                    let mut tabs_sent = 0;
+                    let keep = switch_chord(tabs, reverse, true, initial, |key, up| {
+                        if key == VK_TAB.0 {
+                            if !up { tabs_sent += 1; }
+                            assert_eq!(down & 3 != 0, reverse);
+                            assert_eq!(down & 12 != 0, tabs);
+                            assert_eq!(down & 48 != 0, !tabs);
+                            assert_eq!(down & 192, 0);
+                        } else {
+                            let bit = if key == VK_SHIFT.0 { 1 } else { key_bit(key) };
+                            if up { down &= !bit; } else { down |= bit; }
+                        }
+                    });
+                    assert_eq!(tabs_sent, 1);
+                    assert_eq!(keep, !tabs && initial & 48 == 0);
+                    if keep { down &= !key_bit(0xA4); }
+                    assert_eq!(down, initial);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn single_step_releases_alt_and_repeated_steps_do_not_take_ownership_twice() {
+        let mut events = Vec::new();
+        assert!(!switch_chord(false, false, false, 0, |key, up| events.push((key, up))));
+        assert_eq!(events, [(0xA4, false), (VK_TAB.0, false), (VK_TAB.0, true), (0xA4, true)]);
+        events.clear();
+        assert!(!switch_chord(false, true, true, key_bit(0xA4), |key, up| events.push((key, up))));
+        assert_eq!(events, [(VK_SHIFT.0, false), (VK_TAB.0, false), (VK_TAB.0, true), (VK_SHIFT.0, true)]);
+    }
 }

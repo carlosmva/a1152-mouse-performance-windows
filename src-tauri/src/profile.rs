@@ -98,6 +98,7 @@ pub struct Calibration {
     pub suggested_double_ms: Option<u32>,
     pub estimated_cpi: Option<u32>,
     pub line_score: Option<u32>,
+    pub circle_score: Option<u32>,
     pub updated: Option<String>,
 }
 
@@ -197,6 +198,7 @@ impl Default for Calibration {
             suggested_double_ms: None,
             estimated_cpi: None,
             line_score: None,
+            circle_score: None,
             updated: None,
         }
     }
@@ -207,7 +209,7 @@ fn default_profiles() -> Vec<Profile> {
         Profile {
             id: "code".into(),
             name: "Code".into(),
-            blurb: "Hold Alt and left click for a right click. Hold Ctrl and the wheel changes tabs.".into(),
+            blurb: "Alt + left click for a right click. Ctrl + wheel switches tabs or windows.".into(),
             right: RightClick {
                 hold_modifier: "ctrl".into(),
                 scroll_action: "tabs".into(),
@@ -390,9 +392,9 @@ pub fn sanitize(mut settings: Settings) -> Settings {
             &["system", "none", "back", "forward", "copy", "paste", "undo", "redo", "newTab", "closeTab", "taskView"],
             "system",
         );
-        if let Some(score) = profile.calibration.line_score {
-            profile.calibration.line_score = Some(score.min(100));
-        }
+        let cal = &mut profile.calibration;
+        cal.line_score = cal.line_score.map(|value| value.min(100));
+        cal.circle_score = cal.circle_score.map(|value| value.min(100));
     }
     settings.accent = one_of(&settings.accent, &["amber", "green", "cyan", "magenta", "white"], "amber");
     settings.frame = one_of(&settings.frame, &["silver", "white", "black"], "black");
@@ -446,6 +448,20 @@ mod tests {
         assert_eq!(cursor_pixels(clean.profiles[0].cursor.size), 64);
         assert_eq!(clean.profiles[1].cursor.size, 1);
         assert_eq!(cursor_pixels(1), 32);
+    }
+
+    #[test]
+    fn circle_scores_round_trip_independently_of_old_line_scores() {
+        let mut settings = Settings::default();
+        let mut cal: Calibration = serde_json::from_str(r#"{"lineScore":82}"#).unwrap();
+        assert_eq!(cal.circle_score, None);
+        cal.circle_score = Some(64);
+        settings.profiles[0].calibration = cal;
+        let saved = serde_json::to_string(&settings).unwrap();
+        let restored = sanitize(serde_json::from_str(&saved).unwrap());
+        assert_eq!(restored.profiles[0].calibration.line_score, Some(82));
+        assert_eq!(restored.profiles[0].calibration.circle_score, Some(64));
+        assert_eq!(restored.profiles[1].calibration.circle_score, None);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 ## Try the Code profile
 
 1. Select **Code** in the sidebar. Hold **Alt** and left-click to right-click, or keep Alt held while dragging for a right drag.
-2. Hold **Ctrl** and roll the ball up or down to switch tabs. Tilt left or right for Back and Forward. Without Ctrl, the ball scrolls normally.
+2. Hold **Ctrl** and roll the ball up or down to switch tabs in browsers, File Pilot and other detected tabbed apps. Elsewhere, **Switch tabs** opens the Windows Alt+Tab switcher. Keep rolling to cycle through windows, then release Ctrl to choose. Tilt left or right for Back and Forward.
 3. Open **Cursor styles** to compare eight sets on light and dark backgrounds. Each set covers 14 Windows cursor roles and supports 32, 48 and 64 px sizes. Choose **System** to restore your original Windows icons.
 
 ![Office cursor sets: Mac, Porcelain, Ink, Cobalt, Jade, Brass, Garnet and Slate](docs/assets/office-cursors.png)
@@ -27,6 +27,12 @@ Type a term such as `shadow`, `double-click` or `DPI` into **Find settings** and
 | Startup, frame, accent color and brightness | App settings |
 
 **What changes on your PC:** Windows pointer settings apply system-wide, not just to the A1152. Closing the app stops the shortcut remapping but does not undo applied Windows settings. DPI, polling rate, surface, lift-off distance and sensor angle are profile notes, not hardware commands.
+
+**Switch tabs** uses Ctrl+Tab or Ctrl+Shift+Tab for recognized apps and windows that expose tab controls to Windows accessibility tools. Custom tab bars that Windows cannot detect may use Alt+Tab instead. The same behavior is available on either wheel axis.
+
+## Tune pointer tracking
+
+Open **Calibration → Circle** and trace one lap in either direction. The highlighted parts are more than 7 px from the guide. A partial lap shows progress instead of a score. For a complete trace, compare the mean error and score, try the suggested change, then trace again. **Undo adjustments** restores the settings you started with. **Save score** records the result separately for circles and lines without changing your pointer settings.
 
 ## Run from source
 

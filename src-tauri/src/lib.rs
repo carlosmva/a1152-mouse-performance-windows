@@ -2,6 +2,7 @@ mod cursor_art;
 mod cursors;
 mod hook;
 mod profile;
+mod tab_target;
 mod windows_mouse;
 
 use std::fs;

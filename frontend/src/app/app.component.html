@@ -364,22 +364,6 @@
                         <button type="button" class="primary" [disabled]="measuredDouble == null" (click)="useDouble()">Use this timing</button>
                       </section>
                     }
-                    @case ('line') {
-                      <section class="panel">
-                        <div class="section-heading"><h2>Straight line</h2><span class="count">{{ lineScore == null ? '–' : lineScore }}</span></div>
-                        <canvas #track class="track" (pointerdown)="trackDown($event)" (pointermove)="trackMove($event)" (pointerup)="trackUp()"></canvas>
-                        <p class="note">{{ lineAdvice() }}</p>
-                        <button type="button" [disabled]="lineScore == null" (click)="keepScore()">Keep this score</button>
-                      </section>
-                    }
-                    @case ('circle') {
-                      <section class="panel">
-                        <div class="section-heading"><h2>Circle</h2><span class="count">{{ lineScore == null ? '–' : lineScore }}</span></div>
-                        <canvas #track class="track" (pointerdown)="trackDown($event)" (pointermove)="trackMove($event)" (pointerup)="trackUp()"></canvas>
-                        <p class="note">{{ lineAdvice() }}</p>
-                        <button type="button" [disabled]="lineScore == null" (click)="keepScore()">Keep this score</button>
-                      </section>
-                    }
                     @case ('distance') {
                       <section class="panel">
                         <div class="section-heading"><h2>100 mm sweep</h2></div>
@@ -389,6 +373,59 @@
                         @if (p.speed.curve !== 'flat') { <p class="warn">Acceleration is on, so this estimate is rough. Flat makes it more honest.</p> }
                         <button type="button" [disabled]="sweepPixels == null" (click)="keepDpi()">Save nearest DPI stage</button>
                       </section>
+                    }
+                    @default {
+                      @let circle = calMode === 'circle';
+                      @let saved = circle ? p.calibration.circleScore : p.calibration.lineScore;
+                      <div class="split tracking-layout">
+                        <section class="panel settings-panel">
+                          <div class="section-heading">
+                            <h2>{{ circle ? 'Circle' : 'Straight line' }}</h2>
+                            @if (trace; as result) {
+                              <span class="count">{{ result.coverage < 90 ? result.coverage + '% traced' : result.score + '/100' }}</span>
+                            }
+                          </div>
+                          <canvas #track class="track" [attr.aria-label]="circle ? 'Trace a full circle' : 'Trace a straight line'"
+                            (pointerdown)="trackDown($event)" (pointermove)="trackMove($event)" (pointerup)="trackUp($event)" (pointercancel)="clearTrace()"></canvas>
+                          <div class="trace-stats">
+                            @if (trace && trace.coverage >= 90) { <span>Mean error: {{ trace.error }} px</span> }
+                            @if (previousScore != null) { <span>Previous: {{ previousScore }}/100</span> }
+                            @if (saved != null) { <span>Saved: {{ saved }}/100</span> }
+                          </div>
+                          <div class="actions">
+                            <button type="button" [disabled]="!trace" (click)="clearTrace()">Clear trace</button>
+                            <button type="button" [disabled]="!trace || trace.coverage < 90 || saved === trace.score" (click)="keepScore()">Save score</button>
+                          </div>
+                        </section>
+                        <section class="panel settings-panel">
+                          <div class="section-heading"><h2>Improve tracking</h2></div>
+                          <p aria-live="polite">{{ trackingAdvice() }}</p>
+                          @if (suggestion; as next) {
+                            <div class="tuning-tip">
+                              <p>{{ next.curve !== p.speed.curve ? 'Try a constant response at every hand speed.' : next.pointerSpeed > p.speed.pointerSpeed ? 'Try more travel for the same movement.' : 'Try less travel for finer control.' }}</p>
+                              <button type="button" class="primary" (click)="tuneTracking(next.pointerSpeed, next.curve)">
+                                {{ next.curve !== p.speed.curve ? 'Turn off acceleration' : 'Try speed ' + next.pointerSpeed + '/20' }}
+                              </button>
+                            </div>
+                          }
+                          <label class="slider"><span>Pointer speed <output>{{ p.speed.pointerSpeed }}/20</output></span>
+                            <input type="range" min="1" max="20" step="1" [value]="p.speed.pointerSpeed" (change)="tuneTracking(+asText($event), p.speed.curve)">
+                          </label>
+                          <span class="settings-label">Acceleration</span>
+                          <div class="token-row" role="group" aria-label="Acceleration">
+                            @for (item of curves; track item.id) {
+                              <button type="button" [attr.aria-pressed]="item.id === p.speed.curve" (click)="tuneTracking(p.speed.pointerSpeed, item.id)">{{ item.label }}</button>
+                            }
+                          </div>
+                          @if (beforeTuning; as original) {
+                            <div class="actions">
+                              <button type="button" (click)="tuneTracking(original.pointerSpeed, original.curve)">Undo adjustments</button>
+                              <span class="note">Trace again to compare.</span>
+                            </div>
+                          }
+                          <p class="note">{{ desktop ? 'Speed and acceleration apply to Windows and this profile immediately.' : 'Preview only. Use the desktop app to change pointer movement.' }} Saving a score never changes speed.</p>
+                        </section>
+                      </div>
                     }
                   }
                 }

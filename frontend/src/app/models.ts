@@ -71,6 +71,7 @@ export interface Calibration {
   suggestedDoubleMs: number | null;
   estimatedCpi: number | null;
   lineScore: number | null;
+  circleScore: number | null;
   updated: string | null;
 }
 

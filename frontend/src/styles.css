@@ -446,7 +446,14 @@ h2 { font-size: 14px; font-weight: 700; color: var(--accent-hi); }
   padding: 16px;
   touch-action: none;
 }
-.track { display: block; height: 240px; cursor: crosshair; }
+.track { display: block; height: 240px; padding: 0; cursor: crosshair; }
+.stage:has(.tracking-layout) { scrollbar-gutter: stable; }
+.tracking-layout { grid-template-columns: minmax(0, 1.4fr) minmax(272px, 1fr); align-items: start; }
+.tracking-layout .track { height: clamp(225px, 34vh, 350px); }
+.trace-stats { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--accent-hi); }
+.trace-stats:empty { display: none; }
+.tuning-tip { display: grid; justify-items: start; gap: 6px; padding: 10px; border-left: 2px solid var(--accent); background: var(--accent-faint); font-size: 13px; }
+.tuning-tip button { white-space: normal; }
 .cursor-layout { grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.85fr); }
 .cursor-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cursor-option { grid-template-columns: auto auto 1fr; column-gap: 8px; }

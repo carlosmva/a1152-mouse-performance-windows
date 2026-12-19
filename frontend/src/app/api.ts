@@ -25,7 +25,7 @@ const preview: AppState = {
     startWithWindows: false,
     activeProfileId: 'code',
     profiles: [
-      profile('code', 'Code', 'Hold Alt and left click for a right click. Hold Ctrl and the wheel changes tabs.', 'alt', 'ctrl', 'tabs', 'history', 'system', 10, 'standard', 1600),
+      profile('code', 'Code', 'Alt + left click for a right click. Ctrl + wheel switches tabs or windows.', 'alt', 'ctrl', 'tabs', 'history', 'system', 10, 'standard', 1600),
       profile('write', 'Write', 'Hold Shift and left click for a right click. Middle click pastes.', 'shift', 'none', 'none', 'none', 'paste', 8, 'flat', 1200),
       profile('design', 'Design', 'Hold Ctrl and left click for a right click. Hold Alt and the wheel zooms.', 'ctrl', 'alt', 'zoom', 'history', 'system', 14, 'flat', 3200),
     ],
@@ -60,7 +60,7 @@ function profile(
     },
     sensor: { liftOff: clickModifier === 'alt' ? 'low' : 'medium', angleDeg: 0, angleSnap: clickModifier === 'alt', surface: clickModifier === 'alt' ? 'hard' : 'cloth' },
     productivity: { doubleClickMs: 500, dragPx: 4, middleAction, squeezeAction: 'system' },
-    calibration: { suggestedHoldMs: null, suggestedDoubleMs: null, estimatedCpi: null, lineScore: null, updated: null },
+    calibration: { suggestedHoldMs: null, suggestedDoubleMs: null, estimatedCpi: null, lineScore: null, circleScore: null, updated: null },
   };
 }
 

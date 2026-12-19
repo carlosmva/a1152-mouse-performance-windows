@@ -2,6 +2,8 @@ import { Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild, inject } f
 import { ACCENTS, Accent, applyAccent, saveAccent } from './accent';
 import { commitSettings, isDesktop, loadState, onPointer, windowCommand } from './api';
 import artwork from './cursor-art.json';
+import { guideRadius, measureTrace, recommend } from './tracking';
+import type { Point, TraceResult, TrackingSettings } from './tracking';
 import {
   AppState, Curve, DPI_STAGES, Device, FrameColor, LiftOff, MiddleAction, ModifierId, POLL_RATES, SqueezeAction,
   GestureEvent, OfficeScheme, Profile, Scheme, ScrollAction, Session, Settings, Surface, SystemMouse, estimateCpi, nearestDpi,
@@ -11,7 +13,6 @@ type Section = 'overview' | 'cursor' | 'speed' | 'buttons' | 'wheel' | 'calibrat
 type CalMode = 'hold' | 'double' | 'line' | 'circle' | 'distance';
 
 interface LogLine { id: number; kind: string; detail: string; }
-interface Point { x: number; y: number; }
 
 @Component({
   selector: 'a1152-root',
@@ -20,7 +21,12 @@ interface Point { x: number; y: number; }
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly zone = inject(NgZone);
-  @ViewChild('track') private track?: ElementRef<HTMLCanvasElement>;
+  private canvas?: HTMLCanvasElement;
+  @ViewChild('track') set track(ref: ElementRef<HTMLCanvasElement> | undefined) {
+    this.trackResize.disconnect();
+    this.canvas = ref?.nativeElement;
+    if (this.canvas) this.trackResize.observe(this.canvas);
+  }
   @ViewChild('stage') private stage?: ElementRef<HTMLDivElement>;
 
   readonly desktop = isDesktop();
@@ -42,7 +48,7 @@ export class AppComponent implements OnInit, OnDestroy {
   ];
   readonly scrolls: { id: ScrollAction; label: string; note: string }[] = [
     { id: 'none', label: 'Leave the wheel', note: 'The wheel keeps its normal job.' },
-    { id: 'tabs', label: 'Switch tabs', note: 'Wheel away moves to the next tab.' },
+    { id: 'tabs', label: 'Switch tabs', note: 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through windows with Alt+Tab. Release the key to choose.' },
     { id: 'volume', label: 'Volume', note: 'Wheel away raises the volume.' },
     { id: 'zoom', label: 'Zoom', note: 'Wheel away zooms in, as Ctrl+wheel.' },
     { id: 'history', label: 'Back and forward', note: 'Wheel toward you goes back.' },
@@ -124,7 +130,7 @@ export class AppComponent implements OnInit, OnDestroy {
     wheel: {
       group: 'Mouse', title: 'Wheel & scrolling',
       lede: 'Set normal scrolling separately from shortcuts that use a held key.',
-      topics: 'scroll lines per notch page natural reverse direction wheel key modifier shortcut tilt horizontal vertical tabs zoom volume history',
+      topics: 'scroll lines per notch page natural reverse direction wheel key modifier shortcut tilt horizontal vertical switch tabs windows alt+tab browser file pilot zoom volume history',
     },
     calibrate: {
       group: 'Tools', title: 'Calibration',
@@ -155,7 +161,10 @@ export class AppComponent implements OnInit, OnDestroy {
   log: LogLine[] = [];
   samples: number[] = [];
   measuredDouble: number | null = null;
-  lineScore: number | null = null;
+  trace: TraceResult | null = null;
+  previousScore: number | null = null;
+  beforeTuning: TrackingSettings | null = null;
+  private readonly trackResize = new ResizeObserver(() => this.paintTrack());
   sweepPixels: number | null = null;
   private logId = 0;
   private commitGen = 0;
@@ -214,7 +223,7 @@ export class AppComponent implements OnInit, OnDestroy {
         : 'Tilt right and tilt left stay a sideways scroll.';
     }
     if (axis === 'horizontal') {
-      if (id === 'tabs') return 'Tilt right moves to the next tab. Tilt left moves back.';
+      if (id === 'tabs') return 'Tilt right for next, left for previous. Without tabs, tilt to cycle through windows with Alt+Tab. Release the key to choose.';
       if (id === 'volume') return 'Tilt right raises the volume. Tilt left lowers it.';
       if (id === 'zoom') return 'Tilt right zooms in. Tilt left zooms out.';
       if (id === 'history') return 'Tilt left goes back. Tilt right goes forward.';
@@ -285,6 +294,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.unlisten?.();
+    this.trackResize.disconnect();
     window.clearTimeout(this.commitTimer);
   }
 
@@ -293,6 +303,7 @@ export class AppComponent implements OnInit, OnDestroy {
   async toggleMaximize(): Promise<void> { this.maximized = await windowCommand('window_toggle_maximize'); }
 
   select(section: Section): void {
+    if (this.section === 'calibrate') this.resetTracking();
     this.section = section;
     if (section === 'calibrate' && this.search) {
       const query = this.search.toLowerCase();
@@ -304,19 +315,25 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     this.filterSettings('');
     this.stage?.nativeElement.scrollTo(0, 0);
-    if (section === 'calibrate' && ['line', 'circle', 'distance'].includes(this.calMode)) {
-      setTimeout(() => this.paintTrack());
-    }
   }
 
   pickCal(mode: CalMode): void {
+    if (mode === this.calMode) return;
     this.calMode = mode;
-    setTimeout(() => this.paintTrack());
+    this.resetTracking();
+  }
+
+  private resetTracking(): void {
+    this.beforeTuning = null;
+    this.previousScore = null;
+    this.sweepStart = null;
+    this.clearTrace();
   }
 
   activate(id: string): void {
     if (!this.settings || this.settings.activeProfileId === id) return;
     this.settings.activeProfileId = id;
+    this.resetTracking();
     this.commit();
   }
 
@@ -331,6 +348,7 @@ export class AppComponent implements OnInit, OnDestroy {
     copy.blurb = 'Custom profile.';
     settings.profiles.push(copy);
     settings.activeProfileId = copy.id;
+    this.resetTracking();
     this.draftName = '';
     this.commit();
   }
@@ -340,6 +358,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!settings || settings.profiles.length < 2) return;
     settings.profiles = settings.profiles.filter((item) => item.id !== settings.activeProfileId);
     settings.activeProfileId = settings.profiles[0]?.id ?? 'code';
+    this.resetTracking();
     this.commit();
   }
 
@@ -548,53 +567,80 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   trackDown(event: PointerEvent): void {
-    const canvas = this.track?.nativeElement;
-    if (!canvas || event.button !== 0) return;
+    const canvas = this.canvas;
+    if (!canvas || event.button !== 0 || !event.isPrimary) return;
     canvas.setPointerCapture(event.pointerId);
+    if (this.trace && this.trace.coverage >= 90) this.previousScore = this.trace.score;
+    this.clearTrace();
     this.drawing = true;
     this.stroke = [this.localPoint(canvas, event)];
-    this.paintTrack();
   }
 
   trackMove(event: PointerEvent): void {
-    const canvas = this.track?.nativeElement;
-    if (!canvas || !this.drawing) return;
-    this.stroke.push(this.localPoint(canvas, event));
+    const canvas = this.canvas;
+    if (!canvas || !this.drawing || !event.isPrimary) return;
+    const a = this.stroke[this.stroke.length - 1];
+    const b = this.localPoint(canvas, event);
+    this.stroke.push(b);
+    const ctx = canvas.getContext('2d');
+    if (ctx) this.paintSegment(ctx, a, b);
+  }
+
+  trackUp(event: PointerEvent): void {
+    const canvas = this.canvas;
+    if (!this.drawing || !event.isPrimary || !canvas) return;
+    this.trackMove(event);
+    this.drawing = false;
+    this.trace = measureTrace(this.stroke, canvas.clientWidth, canvas.clientHeight, this.calMode === 'circle');
+  }
+
+  clearTrace(): void {
+    this.drawing = false;
+    this.trace = null;
+    this.stroke = [];
     this.paintTrack();
   }
 
-  trackUp(): void {
-    if (!this.drawing) return;
-    this.drawing = false;
-    this.lineScore = this.scoreStroke();
-    this.paintTrack();
+  get suggestion(): TrackingSettings | null {
+    const profile = this.profile;
+    return this.trace && profile ? recommend(this.trace, profile.speed, this.calMode === 'circle') : null;
+  }
+
+  tuneTracking(pointerSpeed: number, curve: Curve): void {
+    const profile = this.profile;
+    if (!profile || (profile.speed.pointerSpeed === pointerSpeed && profile.speed.curve === curve)) return;
+    this.beforeTuning ??= { pointerSpeed: profile.speed.pointerSpeed, curve: profile.speed.curve };
+    profile.speed.pointerSpeed = pointerSpeed;
+    profile.speed.curve = curve;
+    if (this.trace && this.trace.coverage >= 90) this.previousScore = this.trace.score;
+    if (pointerSpeed === this.beforeTuning.pointerSpeed && curve === this.beforeTuning.curve) this.beforeTuning = null;
+    this.clearTrace();
+    this.commit();
   }
 
   keepScore(): void {
     const profile = this.profile;
-    if (!profile || this.lineScore == null) return;
-    profile.calibration.lineScore = this.lineScore;
+    if (!profile || !this.trace || this.trace.coverage < 90) return;
+    if (this.calMode === 'circle') profile.calibration.circleScore = this.trace.score;
+    else profile.calibration.lineScore = this.trace.score;
     profile.calibration.updated = new Date().toISOString();
-    if (this.lineScore < 70 && profile.speed.curve !== 'flat') profile.speed.curve = 'flat';
-    else if (this.lineScore < 70 && profile.speed.pointerSpeed > 2) profile.speed.pointerSpeed -= 2;
     this.commit();
   }
 
   sweepDown(event: PointerEvent): void {
-    const canvas = this.track?.nativeElement;
+    const canvas = this.canvas;
     if (!canvas || event.button !== 0) return;
     canvas.setPointerCapture(event.pointerId);
+    this.clearTrace();
     this.sweepStart = { x: event.screenX, y: event.screenY };
     this.stroke = [this.localPoint(canvas, event)];
     this.drawing = true;
-    this.paintTrack();
   }
 
   sweepMove(event: PointerEvent): void {
-    const canvas = this.track?.nativeElement;
+    const canvas = this.canvas;
     if (!canvas || !this.drawing) return;
-    this.stroke.push(this.localPoint(canvas, event));
-    this.paintTrack();
+    this.trackMove(event);
   }
 
   sweepUp(event: PointerEvent): void {
@@ -621,12 +667,20 @@ export class AppComponent implements OnInit, OnDestroy {
     return estimateCpi(this.sweepPixels, profile.speed.pointerSpeed);
   }
 
-  lineAdvice(): string {
-    const profile = this.profile;
-    if (this.lineScore == null || !profile) return 'Trace the guide from left to right. A shaky line usually means the pointer is fast or acceleration is on.';
-    if (this.lineScore >= 85) return 'Tracking is tight. Leave the speed where it is.';
-    if (profile.speed.curve !== 'flat') return 'Keeping this score switches the curve to Flat. Acceleration bends slow strokes.';
-    return 'Keeping this score lowers pointer speed by two steps.';
+  trackingAdvice(): string {
+    const circle = this.calMode === 'circle';
+    const result = this.trace;
+    if (!result) return circle
+      ? 'Start anywhere on the ring. Hold the left button and trace one full lap in either direction.'
+      : 'Hold the left button and trace the dashed line from end to end.';
+    if (result.coverage < 90) return circle
+      ? 'Finish a full lap around the center before adjusting speed. Return to where you started.'
+      : 'Trace the whole line before adjusting speed.';
+    if (result.score >= 85) return 'Close to the guide. Keep these settings and repeat to check consistency.';
+    if (!circle) return 'Follow the line in one steady motion. The highlighted sections are more than 7 px from the guide.';
+    if (result.bias > result.error * 0.6) return 'Mostly outside the ring. Try a smaller hand movement and keep a steady pace.';
+    if (result.bias < -result.error * 0.6) return 'Mostly inside the ring. Widen your sweep slightly without speeding up.';
+    return 'Your trace crosses the ring. Slow down through the highlighted arcs and keep your wrist relaxed.';
   }
 
   commitSoon(): void {
@@ -698,62 +752,54 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private localPoint(canvas: HTMLCanvasElement, event: PointerEvent): Point {
     const rect = canvas.getBoundingClientRect();
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    return { x: event.clientX - rect.left - canvas.clientLeft, y: event.clientY - rect.top - canvas.clientTop };
   }
 
-  private scoreStroke(): number | null {
-    const canvas = this.track?.nativeElement;
-    if (!canvas || this.stroke.length < 4) return null;
-    if (this.calMode === 'distance') return null;
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
-    let error = 0;
-    if (this.calMode === 'line') {
-      const y = height / 2;
-      for (const point of this.stroke) error += Math.abs(point.y - y);
-    } else {
-      const cx = width / 2;
-      const cy = height / 2;
-      const radius = Math.min(width, height) * 0.28;
-      for (const point of this.stroke) error += Math.abs(Math.hypot(point.x - cx, point.y - cy) - radius);
-    }
-    const mean = error / this.stroke.length;
-    return Math.max(0, Math.min(100, Math.round(100 - mean * 2.2)));
+  private paintSegment(ctx: CanvasRenderingContext2D, a: Point, b: Point): void {
+    const { clientWidth: width, clientHeight: height } = ctx.canvas;
+    const offset = this.calMode === 'circle'
+      ? Math.hypot(b.x - width / 2, b.y - height / 2) - guideRadius(width, height)
+      : b.y - height / 2;
+    ctx.strokeStyle = this.calMode !== 'distance' && Math.abs(offset) > 7 ? '#ff6948' : '#ffe08a';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
   }
 
   private paintTrack(): void {
-    const canvas = this.track?.nativeElement;
+    const canvas = this.canvas;
     if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
+    const width = canvas.clientWidth, height = canvas.clientHeight;
     const ratio = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.floor(rect.width * ratio));
-    canvas.height = Math.max(1, Math.floor(rect.height * ratio));
+    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      this.stroke = [];
+      this.drawing = false;
+      this.trace = null;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, rect.width, rect.height);
+    ctx.clearRect(0, 0, width, height);
     ctx.strokeStyle = 'rgba(255, 224, 138, 0.9)';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([4, 6]);
     ctx.beginPath();
     if (this.calMode === 'line') {
-      ctx.moveTo(rect.width * 0.08, rect.height / 2);
-      ctx.lineTo(rect.width * 0.92, rect.height / 2);
+      ctx.moveTo(width * 0.08, height / 2);
+      ctx.lineTo(width * 0.92, height / 2);
     } else if (this.calMode === 'distance') {
-      ctx.moveTo(24, rect.height / 2);
-      ctx.lineTo(rect.width - 24, rect.height / 2);
+      ctx.moveTo(24, height / 2);
+      ctx.lineTo(width - 24, height / 2);
     } else {
-      ctx.arc(rect.width / 2, rect.height / 2, Math.min(rect.width, rect.height) * 0.28, 0, Math.PI * 2);
+      ctx.arc(width / 2, height / 2, guideRadius(width, height), 0, Math.PI * 2);
     }
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.strokeStyle = '#ffe08a';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    this.stroke.forEach((point, index) => {
-      if (index === 0) ctx.moveTo(point.x, point.y);
-      else ctx.lineTo(point.x, point.y);
-    });
-    ctx.stroke();
+    for (let i = 1; i < this.stroke.length; i++) this.paintSegment(ctx, this.stroke[i - 1], this.stroke[i]);
   }
 }
