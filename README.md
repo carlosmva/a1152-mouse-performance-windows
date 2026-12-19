@@ -57,6 +57,6 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib
 
 ## Artwork
 
-[Editable hero and cursor gallery in Figma](https://www.figma.com/design/ucIH2AhUk597t1ODFxm3kK/A1152-Performance?node-id=1-3) · [Standalone hero artwork (SVG)](docs/assets/a1152-hero.svg)
+[Standalone hero artwork (SVG)](docs/assets/a1152-hero.svg)
 
 The wired mouse is an original render. Its transparent image layer is separate from the title, calibration marks and background.
