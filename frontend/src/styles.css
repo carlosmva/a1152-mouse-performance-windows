@@ -374,6 +374,8 @@ h2 { font-size: 14px; font-weight: 700; color: var(--accent-hi); }
 .stage { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px 28px 28px; }
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(240px, 0.7fr); gap: 8px 18px; }
+.shortcut-row { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; }
+.mouse-panel { margin-top: 18px; }
 .settings-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 .settings-panel, .profile-tools { display: grid; gap: 12px; min-width: 0; }
 .settings-panel { grid-template-columns: minmax(0, 1fr); padding: 20px 16px 16px; }

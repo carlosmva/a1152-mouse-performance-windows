@@ -60,27 +60,35 @@ fn app_has_tabs(pid: i32) -> bool {
 
 unsafe fn element_has_tabs(root: *mut c_void) -> bool {
     let mut stack = vec![root];
+    let mut retained = Vec::new();
     let mut seen = 0;
+    let mut found = false;
     while let Some(element) = stack.pop() {
         seen += 1;
         if seen > 80 {
             break;
         }
         if role_is(element, "AXTabGroup") || role_is(element, "AXRadioButton") && role_is_parent_tabs(element) {
-            return true;
+            found = true;
+            break;
         }
         if let Some(children) = copy_attr(element, "AXChildren") {
             let count = CFArrayGetCount(children);
             for index in 0..count.min(24) {
                 let child = CFArrayGetValueAtIndex(children, index);
                 if !child.is_null() {
+                    CFRetain(child);
+                    retained.push(child);
                     stack.push(child as *mut c_void);
                 }
             }
             CFRelease(children);
         }
     }
-    false
+    for child in retained {
+        CFRelease(child);
+    }
+    found
 }
 
 unsafe fn role_is_parent_tabs(_element: *mut c_void) -> bool {
@@ -178,6 +186,7 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(cf: CFTypeRef);
+    fn CFRetain(cf: CFTypeRef) -> CFTypeRef;
     fn CFArrayGetCount(array: CFTypeRef) -> isize;
     fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> *const c_void;
 }

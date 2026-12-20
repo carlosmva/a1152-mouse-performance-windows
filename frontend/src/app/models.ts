@@ -137,6 +137,17 @@ export interface Device {
   name: string;
   id: string;
   a1152: boolean;
+  pollingHz?: number;
+}
+
+export interface MouseLive {
+  left: boolean;
+  right: boolean;
+  middle: boolean;
+  squeeze: boolean;
+  scroll: boolean;
+  hid: boolean;
+  measuredHz: number;
 }
 
 export interface AppState {

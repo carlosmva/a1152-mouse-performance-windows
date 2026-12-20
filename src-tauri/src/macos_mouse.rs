@@ -49,6 +49,7 @@ pub struct Device {
     pub name: String,
     pub id: String,
     pub a1152: bool,
+    pub polling_hz: u32,
 }
 
 const APPLE_VENDOR: i32 = 0x05AC;
@@ -348,10 +349,12 @@ unsafe fn enumerate_devices() -> Result<Vec<Device>, String> {
             let product = hid_number(device, "ProductID").unwrap_or(0);
             let name = hid_string(device, "Product").unwrap_or_else(|| format!("VID_{vendor:04X} PID_{product:04X}"));
             let a1152 = is_a1152(&name, vendor, product);
+            let interval = hid_number(device, "ReportInterval").unwrap_or(0);
             found.push(Device {
                 name,
                 id: format!("VID_{vendor:04X} PID_{product:04X}"),
                 a1152,
+                polling_hz: polling_hz(interval),
             });
             if found.len() == 8 {
                 break;
@@ -375,7 +378,8 @@ fn ioreg_devices() -> Vec<Device> {
     let mut product = 0i32;
     let mut usage_page = 0i32;
     let mut usage = 0i32;
-    let flush = |found: &mut Vec<Device>, name: &str, vendor: i32, product: i32, usage_page: i32, usage: i32| {
+    let mut interval = 0i32;
+    let flush = |found: &mut Vec<Device>, name: &str, vendor: i32, product: i32, usage_page: i32, usage: i32, interval: i32| {
         if usage_page != 1 || usage != 2 || name.is_empty() {
             return;
         }
@@ -386,17 +390,19 @@ fn ioreg_devices() -> Vec<Device> {
             name: name.to_string(),
             id: format!("VID_{vendor:04X} PID_{product:04X}"),
             a1152: is_a1152(name, vendor, product),
+            polling_hz: polling_hz(interval),
         });
     };
     for line in text.lines() {
         let line = line.trim().trim_start_matches('|').trim();
         if line.starts_with("+-o ") {
-            flush(&mut found, &name, vendor, product, usage_page, usage);
+            flush(&mut found, &name, vendor, product, usage_page, usage, interval);
             name.clear();
             vendor = 0;
             product = 0;
             usage_page = 0;
             usage = 0;
+            interval = 0;
             if found.len() == 8 {
                 break;
             }
@@ -412,11 +418,21 @@ fn ioreg_devices() -> Vec<Device> {
             usage_page = value;
         } else if let Some(value) = plist_number(line, "PrimaryUsage") {
             usage = value;
+        } else if let Some(value) = plist_number(line, "ReportInterval") {
+            interval = value;
         }
     }
-    flush(&mut found, &name, vendor, product, usage_page, usage);
+    flush(&mut found, &name, vendor, product, usage_page, usage, interval);
     found.truncate(8);
     found
+}
+
+fn polling_hz(interval_us: i32) -> u32 {
+    if interval_us <= 0 {
+        0
+    } else {
+        (1_000_000 / interval_us as u32).max(1)
+    }
 }
 
 fn plist_string(line: &str, key: &str) -> Option<String> {

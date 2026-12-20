@@ -1,4 +1,5 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -27,6 +28,18 @@ static SQUEEZE: AtomicBool = AtomicBool::new(false);
 static CLICK: AtomicBool = AtomicBool::new(false);
 static CLICK_KIND: AtomicU32 = AtomicU32::new(0);
 static PHYS: AtomicU32 = AtomicU32::new(0);
+static SYNTH: AtomicU32 = AtomicU32::new(0);
+static WHEEL_V: AtomicI32 = AtomicI32::new(0);
+static WHEEL_H: AtomicI32 = AtomicI32::new(0);
+static HID_MANAGER: AtomicUsize = AtomicUsize::new(0);
+static HID_LEFT: AtomicBool = AtomicBool::new(false);
+static HID_RIGHT: AtomicBool = AtomicBool::new(false);
+static HID_MIDDLE: AtomicBool = AtomicBool::new(false);
+static LIVE_SQUEEZE: AtomicBool = AtomicBool::new(false);
+static LIVE_SCROLL_UNTIL: AtomicU32 = AtomicU32::new(0);
+static REPORTS: AtomicU32 = AtomicU32::new(0);
+static REPORT_WINDOW: AtomicU32 = AtomicU32::new(0);
+static MEASURED_HZ: AtomicU32 = AtomicU32::new(0);
 static SYNTH_RIGHT: AtomicBool = AtomicBool::new(false);
 static SCROLL: AtomicBool = AtomicBool::new(false);
 static SWITCH_TRIGGER: AtomicU32 = AtomicU32::new(0);
@@ -65,6 +78,18 @@ pub struct Session {
     pub last_detail: String,
     pub hook_error: String,
     pub permissions: Permissions,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MouseLive {
+    pub left: bool,
+    pub right: bool,
+    pub middle: bool,
+    pub squeeze: bool,
+    pub scroll: bool,
+    pub hid: bool,
+    pub measured_hz: u32,
 }
 
 impl Default for Session {
@@ -268,6 +293,9 @@ enum Plan {
     XUp(u16),
     Wheel(i32),
     HWheel(i32),
+    Zoom { delta: i32, vertical: bool },
+    Volume(bool),
+    MissionControl,
     Tap(Vec<u16>),
     Switch { reverse: bool, hold: bool },
     EndSwitch,
@@ -320,6 +348,10 @@ impl Hook {
         flush_now();
     }
 
+    pub fn live(&self) -> MouseLive {
+        live_mouse()
+    }
+
     pub fn session(&self) -> Session {
         let mut session = lock().session.clone();
         session.permissions = read_permissions();
@@ -352,6 +384,64 @@ fn now_ms() -> u32 {
     START.get_or_init(Instant::now).elapsed().as_millis() as u32
 }
 
+fn note_hardware_report(kind: CGEventType, event: &CGEvent) {
+    if matches!(
+        kind,
+        CGEventType::MouseMoved
+            | CGEventType::LeftMouseDown
+            | CGEventType::LeftMouseUp
+            | CGEventType::RightMouseDown
+            | CGEventType::RightMouseUp
+            | CGEventType::OtherMouseDown
+            | CGEventType::OtherMouseUp
+            | CGEventType::ScrollWheel
+            | CGEventType::LeftMouseDragged
+            | CGEventType::RightMouseDragged
+            | CGEventType::OtherMouseDragged
+    ) {
+        REPORTS.fetch_add(1, Ordering::Relaxed);
+    }
+    if matches!(kind, CGEventType::ScrollWheel) {
+        LIVE_SCROLL_UNTIL.store(now_ms().wrapping_add(180), Ordering::Release);
+    }
+    if matches!(kind, CGEventType::OtherMouseDown | CGEventType::OtherMouseUp) {
+        let button = event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER);
+        if button >= 3 {
+            LIVE_SQUEEZE.store(matches!(kind, CGEventType::OtherMouseDown), Ordering::Release);
+        }
+    }
+}
+
+fn measured_hz() -> u32 {
+    let now = now_ms();
+    let start = REPORT_WINDOW.load(Ordering::Acquire);
+    let elapsed = now.wrapping_sub(start);
+    if start == 0 || elapsed >= 1000 {
+        let count = REPORTS.swap(0, Ordering::AcqRel);
+        REPORT_WINDOW.store(now, Ordering::Release);
+        let hz = if start == 0 || elapsed == 0 { 0 } else { count.saturating_mul(1000) / elapsed };
+        MEASURED_HZ.store(hz, Ordering::Release);
+    }
+    MEASURED_HZ.load(Ordering::Acquire)
+}
+
+fn live_mouse() -> MouseLive {
+    let scroll_until = LIVE_SCROLL_UNTIL.load(Ordering::Acquire);
+    let scroll = scroll_until != 0 && now_ms().wrapping_sub(scroll_until) > 0x8000_0000;
+    let hid = HID_MANAGER.load(Ordering::Acquire) != 0;
+    unsafe {
+        MouseLive {
+            left: if hid { HID_LEFT.load(Ordering::Acquire) } else { CGEventSourceButtonState(1, 0) },
+            right: if hid { HID_RIGHT.load(Ordering::Acquire) } else { CGEventSourceButtonState(1, 1) },
+            middle: HID_MIDDLE.load(Ordering::Acquire) || CGEventSourceButtonState(1, 2),
+            squeeze: LIVE_SQUEEZE.load(Ordering::Acquire) || CGEventSourceButtonState(1, 3) || CGEventSourceButtonState(1, 4),
+            scroll,
+            hid,
+            measured_hz: measured_hz(),
+        }
+    }
+}
+
 fn input_thread(app: AppHandle, inbound: mpsc::Receiver<Outbound>) {
     let mut switcher = Switcher::default();
     while let Ok(job) = inbound.recv() {
@@ -382,10 +472,14 @@ fn hook_thread(ready: mpsc::Sender<CFRunLoop>, outbound: mpsc::Sender<Outbound>)
         global.session.last_detail = "The pointer tap did not install.".into();
     }
     install_timer(&current);
+    install_squeeze_hid(&current);
     while RUNNING.load(Ordering::Acquire) {
         CFRunLoop::run_in_mode(unsafe { core_foundation::runloop::kCFRunLoopDefaultMode }, Duration::from_millis(250), false);
         if TAP_PORT.load(Ordering::Acquire) == 0 && permissions_ready() {
             tap = install_tap(&current);
+        }
+        if HID_MANAGER.load(Ordering::Acquire) == 0 && permissions_ready() {
+            install_squeeze_hid(&current);
         }
         tick();
     }
@@ -397,6 +491,7 @@ fn hook_thread(ready: mpsc::Sender<CFRunLoop>, outbound: mpsc::Sender<Outbound>)
     }
     tick();
     TAP_PORT.store(0, Ordering::Release);
+    stop_squeeze_hid();
     *OUTBOUND.lock().unwrap_or_else(|error| error.into_inner()) = None;
     drop(tap);
 }
@@ -465,6 +560,7 @@ fn tap_callback(kind: CGEventType, event: &CGEvent) -> CallbackResult {
     if event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == MARK {
         return CallbackResult::Keep;
     }
+    note_hardware_report(kind, event);
     if matches!(kind, CGEventType::FlagsChanged | CGEventType::KeyDown | CGEventType::KeyUp) {
         update_physical(kind, event);
         return CallbackResult::Keep;
@@ -494,8 +590,8 @@ fn tap_callback(kind: CGEventType, event: &CGEvent) -> CallbackResult {
     if !interesting {
         return CallbackResult::Keep;
     }
-    let vertical = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1) as i32;
-    let horizontal = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2) as i32;
+    let vertical = scroll_delta(event, false);
+    let horizontal = scroll_delta(event, true);
     let Some((swallow, flush)) = on_pointer(kind, button, x, y, vertical, horizontal, now_ms()) else {
         return CallbackResult::Keep;
     };
@@ -641,9 +737,7 @@ fn on_right_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32, now: 
     global.gesture = Gesture::Idle;
     global.last_accepted_up = now;
     if second {
-        if let Some(keys) = action_keys(&global.config.double_tap_action) {
-            plans.push(Plan::Tap(keys));
-        }
+        push_action(plans, &global.config.double_tap_action, &[]);
         let detail = format!("Double tap: {}.", action_label(&global.config.double_tap_action));
         note(global, "double", duration, &detail);
         global.session.doubles += 1;
@@ -733,19 +827,8 @@ fn on_wheel(global: &mut Global, plans: &mut Vec<Plan>, delta: i32, now: u32, ve
     if promoted && global.config.scroll_action != "none" {
         match global.config.scroll_action.as_str() {
             "tabs" => plans.push(Plan::Switch { reverse: delta < 0, hold: false }),
-            "volume" => {
-                let key = if delta > 0 { KeyCode::VOLUME_UP } else { KeyCode::VOLUME_DOWN };
-                plans.push(Plan::Tap(vec![key]));
-            }
-            "zoom" => {
-                if !global.keys.contains(&KeyCode::COMMAND) {
-                    plans.push(Plan::KeyDown(KeyCode::COMMAND));
-                }
-                plans.push(Plan::Wheel(delta));
-                if !global.keys.contains(&KeyCode::COMMAND) {
-                    plans.push(Plan::KeyUp(KeyCode::COMMAND));
-                }
-            }
+            "volume" => plans.push(Plan::Volume(delta > 0)),
+            "zoom" => plans.push(Plan::Zoom { delta, vertical: true }),
             "history" => {
                 let key = if delta > 0 { KeyCode::ANSI_RIGHT_BRACKET } else { KeyCode::ANSI_LEFT_BRACKET };
                 plans.push(Plan::Tap(without_held(&[KeyCode::COMMAND, key], &global.keys)));
@@ -771,21 +854,8 @@ fn map_scroll(global: &Global, plans: &mut Vec<Plan>, action: &str, delta: i32, 
             SWITCH_TRIGGER.store(click_kind(&global.config.scroll_modifier), Ordering::Release);
             plans.push(Plan::Switch { reverse: delta < 0, hold: true });
         }
-        "volume" => {
-            let key = if delta > 0 { KeyCode::VOLUME_UP } else { KeyCode::VOLUME_DOWN };
-            plans.push(Plan::Tap(vec![key]));
-        }
-        "zoom" => {
-            let cmd = KeyCode::COMMAND;
-            let already = global.keys.contains(&cmd) || physical_down(cmd);
-            if !already {
-                plans.push(Plan::KeyDown(cmd));
-            }
-            plans.push(if vertical { Plan::Wheel(delta) } else { Plan::HWheel(delta) });
-            if !already {
-                plans.push(Plan::KeyUp(cmd));
-            }
-        }
+        "volume" => plans.push(Plan::Volume(delta > 0)),
+        "zoom" => plans.push(Plan::Zoom { delta, vertical }),
         "history" => {
             let key = if delta > 0 { KeyCode::ANSI_RIGHT_BRACKET } else { KeyCode::ANSI_LEFT_BRACKET };
             plans.push(Plan::Tap(missing(&[KeyCode::COMMAND, key], &global.keys)));
@@ -820,9 +890,8 @@ fn on_left_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> boo
         right.chorded = false;
     }
     if moved <= global.config.drag_slop_px {
-        if let Some(keys) = action_keys(&global.config.chord_action) {
-            plans.push(Plan::Tap(without_held(&keys, &global.keys)));
-        }
+        let held = global.keys.clone();
+        push_action(plans, &global.config.chord_action, &held);
         let detail = format!("Chord: {}.", action_label(&global.config.chord_action));
         note(global, "chord", 0, &detail);
         global.session.chords += 1;
@@ -852,9 +921,7 @@ fn on_middle_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> b
         return true;
     }
     if moved <= global.config.drag_slop_px {
-        if let Some(keys) = action_keys(&global.config.middle_action) {
-            plans.push(Plan::Tap(keys));
-        }
+        push_action(plans, &global.config.middle_action, &[]);
         let detail = format!("Middle click: {}.", action_label(&global.config.middle_action));
         note(global, "middle", 0, &detail);
     }
@@ -865,7 +932,9 @@ fn on_squeeze_down(global: &mut Global, x: i32, y: i32) -> bool {
     if !squeeze_mapped(&global.config.squeeze_action) {
         return false;
     }
-    global.squeeze_at = Some((x, y));
+    if global.squeeze_at.is_none() {
+        global.squeeze_at = Some((x, y));
+    }
     true
 }
 
@@ -887,11 +956,7 @@ fn on_squeeze_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> 
             plans.push(Plan::XDown(4));
             plans.push(Plan::XUp(4));
         }
-        other => {
-            if let Some(keys) = action_keys(other) {
-                plans.push(Plan::Tap(keys));
-            }
-        }
+        other => push_action(plans, other, &[]),
     }
     let detail = format!("Side squeeze: {}.", squeeze_label(&action));
     note(global, "squeeze", 0, &detail);
@@ -1070,8 +1135,17 @@ fn perform(plans: &[Plan], switcher: &mut Switcher) {
             Plan::MiddleUp => mouse_button(CGEventType::OtherMouseUp, CGMouseButton::Center, 2),
             Plan::XDown(button) => mouse_button(CGEventType::OtherMouseDown, CGMouseButton::Center, i64::from(*button)),
             Plan::XUp(button) => mouse_button(CGEventType::OtherMouseUp, CGMouseButton::Center, i64::from(*button)),
-            Plan::Wheel(delta) => scroll(*delta, 0),
-            Plan::HWheel(delta) => scroll(0, *delta),
+            Plan::Wheel(delta) => scroll(*delta, 0, current_flags()),
+            Plan::HWheel(delta) => scroll(0, *delta, current_flags()),
+            Plan::Zoom { delta, vertical } => {
+                if *vertical {
+                    scroll(*delta, 0, CGEventFlags::CGEventFlagCommand);
+                } else {
+                    scroll(0, *delta, CGEventFlags::CGEventFlagCommand);
+                }
+            }
+            Plan::Volume(up) => post_volume(*up),
+            Plan::MissionControl => show_task_view(),
             Plan::Tap(keys) => {
                 for key in keys {
                     key_input(*key, false);
@@ -1100,6 +1174,13 @@ fn mark(event: &CGEvent) {
 }
 
 fn key_input(key: u16, up: bool) {
+    if let Some(bit) = key_bit_opt(key) {
+        if up {
+            SYNTH.fetch_and(!bit, Ordering::AcqRel);
+        } else {
+            SYNTH.fetch_or(bit, Ordering::AcqRel);
+        }
+    }
     let Some(source) = source() else { return };
     if let Ok(event) = CGEvent::new_keyboard_event(source, key, !up) {
         event.set_flags(current_flags());
@@ -1117,16 +1198,17 @@ fn mouse_button(kind: CGEventType, button: CGMouseButton, number: i64) {
     }
 }
 
-fn scroll(vertical: i32, horizontal: i32) {
+fn scroll(vertical: i32, horizontal: i32, flags: CGEventFlags) {
     let Some(source) = source() else { return };
     if let Ok(event) = CGEvent::new_scroll_event(source, ScrollEventUnit::LINE, 2, vertical, horizontal, 0) {
+        event.set_flags(flags);
         mark(&event);
         event.post(CGEventTapLocation::HID);
     }
 }
 
 fn current_flags() -> CGEventFlags {
-    let bits = PHYS.load(Ordering::Acquire);
+    let bits = PHYS.load(Ordering::Acquire) | SYNTH.load(Ordering::Acquire);
     let mut flags = CGEventFlags::empty();
     if bits & 0b0000_0011 != 0 {
         flags |= CGEventFlags::CGEventFlagShift;
@@ -1348,9 +1430,236 @@ fn action_keys(name: &str) -> Option<Vec<u16>> {
         "redo" => vec![KeyCode::COMMAND, KeyCode::SHIFT, KeyCode::ANSI_Z],
         "newTab" => vec![KeyCode::COMMAND, KeyCode::ANSI_T],
         "closeTab" => vec![KeyCode::COMMAND, KeyCode::ANSI_W],
-        "taskView" => vec![KeyCode::CONTROL, KeyCode::UP_ARROW],
         _ => return None,
     })
+}
+
+fn push_action(plans: &mut Vec<Plan>, name: &str, held: &[u16]) {
+    if name == "taskView" {
+        plans.push(Plan::MissionControl);
+        return;
+    }
+    if let Some(keys) = action_keys(name) {
+        plans.push(Plan::Tap(without_held(&keys, held)));
+    }
+}
+
+fn scroll_delta(event: &CGEvent, horizontal: bool) -> i32 {
+    let (line_field, point_field, fixed_field, accum) = if horizontal {
+        (
+            EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2,
+            EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_2,
+            EventField::SCROLL_WHEEL_EVENT_FIXED_POINT_DELTA_AXIS_2,
+            &WHEEL_H,
+        )
+    } else {
+        (
+            EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1,
+            EventField::SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS_1,
+            EventField::SCROLL_WHEEL_EVENT_FIXED_POINT_DELTA_AXIS_1,
+            &WHEEL_V,
+        )
+    };
+    let line = event.get_integer_value_field(line_field) as i32;
+    if line != 0 {
+        accum.store(0, Ordering::Release);
+        return line;
+    }
+    let mut point = event.get_integer_value_field(point_field) as i32;
+    if point == 0 {
+        let fixed = event.get_double_value_field(fixed_field);
+        if fixed != 0.0 {
+            point = if fixed > 0.0 { 1 } else { -1 };
+            let scaled = (fixed.abs() * 10.0).round() as i32;
+            if scaled > 1 {
+                point *= scaled;
+            }
+        }
+    }
+    if point == 0 {
+        return 0;
+    }
+    let next = accum.fetch_add(point, Ordering::AcqRel) + point;
+    if next.abs() < 10 {
+        return 0;
+    }
+    let steps = next / 10;
+    accum.store(next - steps * 10, Ordering::Release);
+    steps
+}
+
+fn show_task_view() {
+    let _ = std::process::Command::new("/usr/bin/open")
+        .args(["-b", "com.apple.exposelauncher"])
+        .spawn();
+}
+
+fn post_volume(up: bool) {
+    unsafe {
+        dispatch_async_f(dispatch_main_queue(), std::ptr::null_mut(), if up { volume_up_main } else { volume_down_main });
+    }
+}
+
+fn dispatch_main_queue() -> *mut c_void {
+    unsafe { &_dispatch_main_q as *const c_void as *mut c_void }
+}
+
+extern "C" fn volume_up_main(_: *mut c_void) {
+    post_volume_key(0, true);
+    post_volume_key(0, false);
+}
+
+extern "C" fn volume_down_main(_: *mut c_void) {
+    post_volume_key(1, true);
+    post_volume_key(1, false);
+}
+
+fn post_volume_key(key: i32, down: bool) {
+    unsafe {
+        let class = objc_getClass(c"NSEvent".as_ptr());
+        if class.is_null() {
+            return;
+        }
+        let flags: u64 = if down { 0xa00 } else { 0xb00 };
+        let data1: isize = ((key as isize) << 16) | (((if down { 0xa } else { 0xb }) as isize) << 8);
+        let event = objc_system_event(class, sel_registerName(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:".as_ptr()), 14, 0.0, 0.0, flags, 0.0, 0, std::ptr::null_mut(), 8, data1, -1);
+        if event.is_null() {
+            return;
+        }
+        let cg = objc_msg_send_id(event, sel_registerName(c"CGEvent".as_ptr()));
+        if !cg.is_null() {
+            CGEventPost(2, cg);
+        }
+    }
+}
+
+fn on_hid_squeeze(down: bool) {
+    if !SQUEEZE.load(Ordering::Acquire) {
+        return;
+    }
+    let point = cursor();
+    let x = point.x as i32;
+    let y = point.y as i32;
+    let mut global = lock();
+    let noted = global.outbox.len();
+    let mut plans = take_reset(&mut global);
+    let swallow = if down {
+        on_squeeze_down(&mut global, x, y)
+    } else {
+        on_squeeze_up(&mut global, &mut plans, x, y)
+    };
+    let _ = swallow;
+    settle(&mut global);
+    let flush = !plans.is_empty() || global.outbox.len() != noted;
+    if flush {
+        global.queued.extend(plans);
+    }
+    drop(global);
+    if flush {
+        flush_now();
+    }
+}
+
+fn a1152_device(device: *const c_void) -> bool {
+    if device.is_null() {
+        return false;
+    }
+    unsafe {
+        let vendor = hid_prop(device, "VendorID");
+        let product = hid_prop(device, "ProductID");
+        if vendor == 0x05AC && product == 0x0304 {
+            return true;
+        }
+        hid_name(device).to_ascii_lowercase().contains("apple optical usb mouse")
+    }
+}
+
+extern "C" fn mouse_hid_callback(_: *mut c_void, _: i32, _: *mut c_void, value: *mut c_void) {
+    if value.is_null() {
+        return;
+    }
+    unsafe {
+        let element = IOHIDValueGetElement(value);
+        if element.is_null() || IOHIDElementGetUsagePage(element) != 0x09 {
+            return;
+        }
+        let usage = IOHIDElementGetUsage(element);
+        if !(1..=4).contains(&usage) {
+            return;
+        }
+        let device = IOHIDElementGetDevice(element);
+        if !a1152_device(device) {
+            return;
+        }
+        let down = IOHIDValueGetIntegerValue(value) != 0;
+        match usage {
+            1 => HID_LEFT.store(down, Ordering::Release),
+            2 => HID_RIGHT.store(down, Ordering::Release),
+            3 => HID_MIDDLE.store(down, Ordering::Release),
+            4 => {
+                LIVE_SQUEEZE.store(down, Ordering::Release);
+                on_hid_squeeze(down);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn install_squeeze_hid(run_loop: &CFRunLoop) {
+    if HID_MANAGER.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    unsafe {
+        let manager = IOHIDManagerCreate(std::ptr::null(), 0);
+        if manager.is_null() {
+            return;
+        }
+        IOHIDManagerSetDeviceMatching(manager, std::ptr::null());
+        IOHIDManagerRegisterInputValueCallback(manager, mouse_hid_callback, std::ptr::null_mut());
+        IOHIDManagerScheduleWithRunLoop(manager, run_loop.as_concrete_TypeRef(), kCFRunLoopCommonModes);
+        if IOHIDManagerOpen(manager, 0) != 0 {
+            IOHIDManagerUnscheduleFromRunLoop(manager, run_loop.as_concrete_TypeRef(), kCFRunLoopCommonModes);
+            CFRelease(manager as _);
+            return;
+        }
+        HID_MANAGER.store(manager as usize, Ordering::Release);
+    }
+}
+
+fn stop_squeeze_hid() {
+    let manager = HID_MANAGER.swap(0, Ordering::AcqRel);
+    if manager == 0 {
+        return;
+    }
+    unsafe {
+        IOHIDManagerClose(manager as *mut c_void, 0);
+        CFRelease(manager as _);
+    }
+    HID_LEFT.store(false, Ordering::Release);
+    HID_RIGHT.store(false, Ordering::Release);
+    HID_MIDDLE.store(false, Ordering::Release);
+    LIVE_SQUEEZE.store(false, Ordering::Release);
+}
+
+unsafe fn hid_prop(device: *const c_void, key: &str) -> i32 {
+    let key = core_foundation::string::CFString::new(key);
+    let value = IOHIDDeviceGetProperty(device, key.as_concrete_TypeRef());
+    if value.is_null() {
+        return 0;
+    }
+    core_foundation::base::CFType::wrap_under_get_rule(value)
+        .downcast::<core_foundation::number::CFNumber>()
+        .and_then(|number| number.to_i32())
+        .unwrap_or(0)
+}
+
+unsafe fn hid_name(device: *const c_void) -> String {
+    let key = core_foundation::string::CFString::new("Product");
+    let value = IOHIDDeviceGetProperty(device, key.as_concrete_TypeRef());
+    if value.is_null() {
+        return String::new();
+    }
+    core_foundation::string::CFString::wrap_under_get_rule(value as _).to_string()
 }
 
 fn distance(x0: i32, y0: i32, x1: i32, y1: i32) -> i32 {
@@ -1545,11 +1854,75 @@ fn permission_message() -> String {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGPreflightListenEventAccess() -> bool;
     fn CGRequestListenEventAccess() -> bool;
     fn CGPreflightPostEventAccess() -> bool;
     fn CGRequestPostEventAccess() -> bool;
     fn CGEventTapEnable(tap: *mut std::ffi::c_void, enable: bool);
+    fn CGEventPost(tap: u32, event: *mut c_void);
+}
+
+#[link(name = "IOKit", kind = "framework")]
+unsafe extern "C" {
+    fn IOHIDManagerCreate(allocator: *const c_void, options: u32) -> *mut c_void;
+    fn IOHIDManagerSetDeviceMatching(manager: *mut c_void, matching: *const c_void);
+    fn IOHIDManagerRegisterInputValueCallback(manager: *mut c_void, callback: extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void), context: *mut c_void);
+    fn IOHIDManagerScheduleWithRunLoop(manager: *mut c_void, run_loop: core_foundation::runloop::CFRunLoopRef, mode: core_foundation::string::CFStringRef);
+    fn IOHIDManagerUnscheduleFromRunLoop(manager: *mut c_void, run_loop: core_foundation::runloop::CFRunLoopRef, mode: core_foundation::string::CFStringRef);
+    fn IOHIDManagerOpen(manager: *mut c_void, options: u32) -> i32;
+    fn IOHIDManagerClose(manager: *mut c_void, options: u32) -> i32;
+    fn IOHIDValueGetElement(value: *mut c_void) -> *mut c_void;
+    fn IOHIDValueGetIntegerValue(value: *mut c_void) -> isize;
+    fn IOHIDElementGetUsagePage(element: *mut c_void) -> u32;
+    fn IOHIDElementGetUsage(element: *mut c_void) -> u32;
+    fn IOHIDElementGetDevice(element: *mut c_void) -> *mut c_void;
+    fn IOHIDDeviceGetProperty(device: *const c_void, key: core_foundation::string::CFStringRef) -> core_foundation::base::CFTypeRef;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(cf: *const c_void);
+}
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {}
+
+#[link(name = "objc", kind = "dylib")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const i8) -> *mut c_void;
+    fn sel_registerName(name: *const i8) -> *mut c_void;
+    fn objc_msgSend();
+}
+
+#[link(name = "System", kind = "dylib")]
+unsafe extern "C" {
+    static _dispatch_main_q: c_void;
+    fn dispatch_async_f(queue: *mut c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+}
+
+unsafe fn objc_msg_send_id(receiver: *mut c_void, sel: *mut c_void) -> *mut c_void {
+    let send: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void = std::mem::transmute(objc_msgSend as *const ());
+    send(receiver, sel)
+}
+
+unsafe fn objc_system_event(
+    receiver: *mut c_void,
+    sel: *mut c_void,
+    kind: u64,
+    x: f64,
+    y: f64,
+    flags: u64,
+    timestamp: f64,
+    window: isize,
+    context: *mut c_void,
+    subtype: i16,
+    data1: isize,
+    data2: isize,
+) -> *mut c_void {
+    let send: unsafe extern "C" fn(*mut c_void, *mut c_void, u64, f64, f64, u64, f64, isize, *mut c_void, i16, isize, isize) -> *mut c_void =
+        std::mem::transmute(objc_msgSend as *const ());
+    send(receiver, sel, kind, x, y, flags, timestamp, window, context, subtype, data1, data2)
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]

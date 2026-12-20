@@ -46,7 +46,8 @@ pub fn run() {
             load_state,
             commit_settings,
             guide_permission,
-            reopen_app
+            reopen_app,
+            live_mouse
         ])
         .setup(|app| {
             let path = settings_path(app.handle())?;
@@ -264,6 +265,11 @@ fn reopen_app(app: AppHandle) -> Result<(), String> {
         let _ = app;
         Err("Reopen is a Mac step.".into())
     }
+}
+
+#[tauri::command]
+fn live_mouse(app: AppHandle) -> hook::MouseLive {
+    app.state::<Core>().hook.live()
 }
 
 #[tauri::command]

@@ -106,6 +106,19 @@
                       <p class="note">If A1152 Performance is missing from a list, use the matching Open button so macOS can add it.</p>
                     </section>
                   }
+                  <section class="panel mouse-panel">
+                    <div class="section-heading"><h2>A1152</h2><span class="count">{{ devicePollingHz ? devicePollingHz + ' Hz' : 'polling' }}</span></div>
+                    <a1152-mouse-view [profile]="p" [deviceHz]="devicePollingHz" (openPart)="openMousePart($event)"></a1152-mouse-view>
+                    <div class="shortcut-row">
+                      <button type="button" (click)="select('buttons')">Click key <strong>{{ keyLabel(p.right.clickModifier) }}</strong></button>
+                      <button type="button" (click)="select('wheel')">Wheel <strong>{{ keyLabel(p.right.scrollModifier) }} · {{ shortcutAction(p.right.scrollVertical) }}</strong></button>
+                      <button type="button" (click)="select('wheel')">Tilt <strong>{{ shortcutAction(p.right.scrollHorizontal) }}</strong></button>
+                      <button type="button" (click)="select('buttons')">Squeeze <strong>{{ shortcutAction(p.productivity.squeezeAction || 'system') }}</strong></button>
+                      <button type="button" (click)="select('buttons')">Middle <strong>{{ shortcutAction(p.productivity.middleAction) }}</strong></button>
+                      <button type="button" (click)="select('speed')">Polling <strong>{{ devicePollingHz ? devicePollingHz + ' Hz' : 'unknown' }}</strong></button>
+                    </div>
+                    <p class="note">The top shell is one click switch. Left and right clicks come from the capacitive sensors, the ball is the middle click, and both side pads are the squeeze. A lit part is the sensor you are using. Click a part or a shortcut to open that setting.</p>
+                  </section>
                   <div class="split">
                     <section class="panel">
                       <div class="section-heading"><h2>Manage profiles</h2><span class="count">{{ cfg.profiles.length }}/8</span></div>

@@ -1,4 +1,5 @@
 import { Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
+import { MouseViewComponent } from './mouse-view.component';
 import { ACCENTS, Accent, applyAccent, saveAccent } from './accent';
 import { commitSettings, guidePermission, isDesktop, loadState, onPointer, reopenApp, windowCommand } from './api';
 import artwork from './cursor-art.json';
@@ -18,6 +19,7 @@ interface LogLine { id: number; kind: string; detail: string; }
   selector: 'a1152-root',
   standalone: true,
   templateUrl: './app.component.html',
+  imports: [MouseViewComponent],
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly zone = inject(NgZone);
@@ -54,7 +56,7 @@ export class AppComponent implements OnInit, OnDestroy {
       ? 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through apps with Command+Tab. Release the key to choose.'
       : 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through windows with Alt+Tab. Release the key to choose.' },
     { id: 'volume', label: 'Volume', note: 'Wheel away raises the volume.' },
-    { id: 'zoom', label: 'Zoom', note: 'Wheel away zooms in, as Ctrl+wheel.' },
+    { id: 'zoom', label: 'Zoom', note: this.mac ? 'Wheel away zooms in, as Command+wheel.' : 'Wheel away zooms in, as Ctrl+wheel.' },
     { id: 'history', label: 'Back and forward', note: 'Wheel toward you goes back.' },
   ];
   readonly middles: { id: MiddleAction; label: string; note: string }[] = [
@@ -62,7 +64,7 @@ export class AppComponent implements OnInit, OnDestroy {
     { id: 'paste', label: 'Paste', note: 'A click pastes. A drag still autoscrolls.' },
     { id: 'closeTab', label: 'Close tab', note: 'A click closes the tab.' },
     { id: 'undo', label: 'Undo', note: 'A click undoes.' },
-    { id: 'taskView', label: 'Task view', note: 'A click opens task view.' },
+    { id: 'taskView', label: 'Task view', note: this.mac ? 'A click opens Mission Control.' : 'A click opens task view.' },
   ];
   readonly squeezes: { id: SqueezeAction; label: string; note: string }[] = [
     { id: 'system', label: 'Back', note: this.mac ? 'Leave the Mac back button.' : 'Leave the Windows back button.' },
@@ -74,7 +76,7 @@ export class AppComponent implements OnInit, OnDestroy {
     { id: 'redo', label: 'Redo', note: 'Redo.' },
     { id: 'newTab', label: 'New tab', note: 'Open a new tab.' },
     { id: 'closeTab', label: 'Close tab', note: 'Close the tab.' },
-    { id: 'taskView', label: 'Task view', note: 'Open task view.' },
+    { id: 'taskView', label: 'Task view', note: this.mac ? 'Open Mission Control.' : 'Open task view.' },
   ];
   readonly curves: { id: Curve; label: string; note: string }[] = [
     { id: 'flat', label: 'Flat', note: 'No pointer acceleration. The hand and the pointer match.' },
@@ -322,6 +324,22 @@ export class AppComponent implements OnInit, OnDestroy {
 
   get namedA1152(): boolean {
     return this.devices.some((device) => device.a1152);
+  }
+
+  get devicePollingHz(): number {
+    return this.devices.find((device) => device.a1152)?.pollingHz
+      ?? this.devices.find((device) => (device.pollingHz ?? 0) > 0)?.pollingHz
+      ?? 0;
+  }
+
+  openMousePart(part: string): void {
+    this.select(part === 'ball' ? 'wheel' : 'buttons');
+  }
+
+  shortcutAction(id: string | undefined): string {
+    if (!id || id === 'none' || id === 'system') return id === 'system' ? 'System' : 'None';
+    if (id === 'taskView') return this.mac ? 'Mission Control' : 'Task view';
+    return id;
   }
 
   get screenFilter(): string | null {

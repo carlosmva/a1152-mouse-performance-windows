@@ -59,6 +59,7 @@ pub struct Device {
     pub name: String,
     pub id: String,
     pub a1152: bool,
+    pub polling_hz: u32,
 }
 
 fn spi_set(action: SYSTEM_PARAMETERS_INFO_ACTION, ui: u32, pv: Option<*mut core::ffi::c_void>) -> Result<(), String> {
@@ -341,7 +342,7 @@ unsafe fn enumerate_devices() -> Result<Vec<Device>, String> {
         let id = vid_pid(&path);
         let name = friendly_name(&path).unwrap_or_else(|| id.clone());
         let a1152 = name.to_ascii_lowercase().contains("a1152") || path.to_ascii_lowercase().contains("a1152");
-        found.push(Device { name, id, a1152 });
+        found.push(Device { name, id, a1152, polling_hz: 0 });
         if found.len() == 8 {
             break;
         }

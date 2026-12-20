@@ -61,6 +61,18 @@ pub struct Session {
     pub hook_error: String,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MouseLive {
+    pub left: bool,
+    pub right: bool,
+    pub middle: bool,
+    pub squeeze: bool,
+    pub scroll: bool,
+    pub hid: bool,
+    pub measured_hz: u32,
+}
+
 impl Default for Session {
     fn default() -> Self {
         Self {
@@ -298,6 +310,18 @@ impl Hook {
             global.reset = true;
         }
         post(self.thread_id, WM_APP_RECONFIG);
+    }
+
+    pub fn live(&self) -> MouseLive {
+        MouseLive {
+            left: false,
+            right: false,
+            middle: false,
+            squeeze: false,
+            scroll: false,
+            hid: false,
+            measured_hz: 0,
+        }
     }
 
     pub fn session(&self) -> Session {
