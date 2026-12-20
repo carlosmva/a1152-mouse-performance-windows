@@ -2,6 +2,8 @@
 
 **A1152 Mouse Performance** is a desktop utility for the wired Apple Mouse (A1152) on Windows and macOS. Assign a key for right-clicking, give the scroll ball different actions on each axis, and switch pointer settings with a profile.
 
+**Windows:** [Get A1152 Mouse Performance from the Microsoft Store](https://apps.microsoft.com/store/detail/9MZLWM3CDQJH?cid=DevShareMCLPCS)
+
 ![Overview with the A1152 mouse, live sensors, and the Design profile](docs/assets/overview.webp)
 
 [Watch the product video](docs/assets/a1152-readme.mp4), with captions and narration.
