@@ -1,9 +1,9 @@
 mod cursor_art;
 mod cursors;
 mod hook;
+mod mouse;
 mod profile;
 mod tab_target;
-mod windows_mouse;
 
 use std::fs;
 use std::path::PathBuf;
@@ -11,16 +11,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use mouse::{devices, read, set_autostart, SystemMouse};
 use profile::{active, sanitize, Settings};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
-use windows_mouse::{devices, read, set_autostart, SystemMouse};
 
 struct Core {
     path: PathBuf,
     settings: Mutex<Settings>,
     message: Mutex<String>,
-    devices: Mutex<(Instant, Vec<windows_mouse::Device>)>,
+    devices: Mutex<(Instant, Vec<mouse::Device>)>,
     restore_on_load: AtomicBool,
     hook: hook::Hook,
 }
@@ -31,7 +31,7 @@ struct AppState {
     settings: Settings,
     system: SystemMouse,
     session: hook::Session,
-    devices: Vec<windows_mouse::Device>,
+    devices: Vec<mouse::Device>,
     desktop: bool,
     message: String,
 }
@@ -57,7 +57,7 @@ pub fn run() {
             } else {
                 let pointer = read().unwrap_or_default();
                 adopt(&mut settings, &pointer);
-                "Loaded this PC's pointer settings into Code. Nothing has been changed yet.".into()
+                loaded_message().into()
             };
             let hook = hook::Hook::start(app.handle().clone());
             hook.configure(hook::HookConfig::from_profile(&active(&settings)));
@@ -69,6 +69,11 @@ pub fn run() {
                 restore_on_load: AtomicBool::new(resumed),
                 hook,
             });
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -84,6 +89,17 @@ pub fn run() {
                 cursors::reload();
             }
         });
+}
+
+fn loaded_message() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Loaded this Mac's pointer settings into Code. Nothing has been changed yet."
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Loaded this PC's pointer settings into Code. Nothing has been changed yet."
+    }
 }
 
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -131,7 +147,7 @@ fn adopt(settings: &mut Settings, system: &SystemMouse) {
     profile.productivity.drag_px = system.drag_px;
 }
 
-fn cached_devices(core: &Core) -> Vec<windows_mouse::Device> {
+fn cached_devices(core: &Core) -> Vec<mouse::Device> {
     let mut slot = core.devices.lock().unwrap_or_else(|error| error.into_inner());
     if slot.1.is_empty() || slot.0.elapsed() > Duration::from_secs(5) {
         *slot = (Instant::now(), devices());
@@ -159,7 +175,7 @@ fn restore_if_needed(core: &Core) {
     let settings = core.settings.lock().unwrap_or_else(|error| error.into_inner()).clone();
     let profile = active(&settings);
     let mut notes = Vec::new();
-    if let Err(error) = windows_mouse::apply(&profile) {
+    if let Err(error) = mouse::apply(&profile) {
         notes.push(error);
     }
     if let Err(error) = set_autostart(settings.start_with_windows) {
@@ -196,7 +212,7 @@ async fn commit_settings(app: AppHandle, settings: Settings) -> Result<AppState,
             save_settings(&core.path, &settings)?;
             core.hook.configure(hook::HookConfig::from_profile(&profile));
             let mut notes = Vec::new();
-            if let Err(error) = windows_mouse::apply(&profile) {
+            if let Err(error) = mouse::apply(&profile) {
                 notes.push(error);
             }
             if let Err(error) = set_autostart(settings.start_with_windows) {

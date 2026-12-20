@@ -30,6 +30,8 @@ export class AppComponent implements OnInit, OnDestroy {
   @ViewChild('stage') private stage?: ElementRef<HTMLDivElement>;
 
   readonly desktop = isDesktop();
+  readonly mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  readonly host = this.mac ? 'this Mac' : 'Windows';
   readonly accents = ACCENTS;
   readonly frames: { id: FrameColor; label: string }[] = [
     { id: 'silver', label: 'Silver' },
@@ -39,16 +41,18 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly keys: { id: ModifierId; label: string }[] = [
     { id: 'none', label: 'None' },
     { id: 'shift', label: 'Shift' },
-    { id: 'ctrl', label: 'Ctrl' },
-    { id: 'alt', label: 'Alt' },
-    { id: 'win', label: 'Win' },
-    { id: 'ctrlShift', label: 'Ctrl+Shift' },
-    { id: 'altShift', label: 'Alt+Shift' },
-    { id: 'ctrlAlt', label: 'Ctrl+Alt' },
+    { id: 'ctrl', label: this.mac ? 'Control' : 'Ctrl' },
+    { id: 'alt', label: this.mac ? 'Option' : 'Alt' },
+    { id: 'win', label: this.mac ? 'Command' : 'Win' },
+    { id: 'ctrlShift', label: this.mac ? 'Control+Shift' : 'Ctrl+Shift' },
+    { id: 'altShift', label: this.mac ? 'Option+Shift' : 'Alt+Shift' },
+    { id: 'ctrlAlt', label: this.mac ? 'Control+Option' : 'Ctrl+Alt' },
   ];
   readonly scrolls: { id: ScrollAction; label: string; note: string }[] = [
     { id: 'none', label: 'Leave the wheel', note: 'The wheel keeps its normal job.' },
-    { id: 'tabs', label: 'Switch tabs', note: 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through windows with Alt+Tab. Release the key to choose.' },
+    { id: 'tabs', label: 'Switch tabs', note: this.mac
+      ? 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through apps with Command+Tab. Release the key to choose.'
+      : 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through windows with Alt+Tab. Release the key to choose.' },
     { id: 'volume', label: 'Volume', note: 'Wheel away raises the volume.' },
     { id: 'zoom', label: 'Zoom', note: 'Wheel away zooms in, as Ctrl+wheel.' },
     { id: 'history', label: 'Back and forward', note: 'Wheel toward you goes back.' },
@@ -61,7 +65,7 @@ export class AppComponent implements OnInit, OnDestroy {
     { id: 'taskView', label: 'Task view', note: 'A click opens task view.' },
   ];
   readonly squeezes: { id: SqueezeAction; label: string; note: string }[] = [
-    { id: 'system', label: 'Back', note: 'Leave the Windows back button.' },
+    { id: 'system', label: 'Back', note: this.mac ? 'Leave the Mac back button.' : 'Leave the Windows back button.' },
     { id: 'none', label: 'Ignore', note: 'Swallow the squeeze and do nothing.' },
     { id: 'forward', label: 'Forward', note: 'Go forward.' },
     { id: 'copy', label: 'Copy', note: 'Copy the selection.' },
@@ -74,14 +78,14 @@ export class AppComponent implements OnInit, OnDestroy {
   ];
   readonly curves: { id: Curve; label: string; note: string }[] = [
     { id: 'flat', label: 'Flat', note: 'No pointer acceleration. The hand and the pointer match.' },
-    { id: 'standard', label: 'Windows', note: 'Enhance pointer precision, the system curve.' },
+    { id: 'standard', label: this.mac ? 'Mac' : 'Windows', note: 'Enhance pointer precision, the system curve.' },
     { id: 'snappy', label: 'Snappy', note: 'Acceleration starts after a shorter flick.' },
   ];
   readonly artwork = artwork;
   readonly schemes = (Object.keys(artwork.sets) as OfficeScheme[]).map(id => ({ id, ...artwork.sets[id] }));
   readonly cursorSizes = [32, 48, 64];
   readonly windowsPresets = [
-    { id: 'system', label: 'System', note: 'Restore your Windows icons.' },
+    { id: 'system', label: 'System', note: this.mac ? 'Restore the original pointer size.' : 'Restore your Windows icons.' },
     { id: 'precision', label: 'Precision', note: '32 px, no shadow.' },
     { id: 'phosphor', label: 'Phosphor', note: '48 px, hide while typing.' },
     { id: 'large', label: 'Large', note: '64 px with shadow.' },
@@ -118,7 +122,9 @@ export class AppComponent implements OnInit, OnDestroy {
     },
     speed: {
       group: 'Mouse', title: 'Speed & sensor',
-      lede: 'Adjust Windows pointer movement and save sensor preferences for this profile.',
+      lede: this.mac
+        ? 'Adjust Mac pointer movement and save sensor preferences for this profile.'
+        : 'Adjust Windows pointer movement and save sensor preferences for this profile.',
       topics: 'pointer movement sensitivity acceleration curve precision flat snappy DPI polling rate Hz lift off distance surface angle snap '
         + this.surfaces.map(item => item.label).join(' '),
     },

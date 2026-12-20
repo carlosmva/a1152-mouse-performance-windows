@@ -1,12 +1,12 @@
-# ![A1152 Performance — Pointer control for Windows](docs/assets/a1152-hero.png)
+# ![A1152 Performance — Pointer control for Windows and Mac](docs/assets/a1152-hero.png)
 
-**A1152 Performance** is a Windows desktop utility for the wired Apple Mouse (A1152). Assign a key for right-clicking, give the scroll ball different actions on each axis, and switch pointer settings with a profile.
+**A1152 Performance** is a desktop utility for the wired Apple Mouse (A1152) on Windows and macOS. Assign a key for right-clicking, give the scroll ball different actions on each axis, and switch pointer settings with a profile.
 
 ## Try the Code profile
 
 1. Select **Code** in the sidebar. Hold **Alt** and left-click to right-click, or keep Alt held while dragging for a right drag.
-2. Hold **Ctrl** and roll the ball up or down to switch tabs in browsers, File Pilot and other detected tabbed apps. Elsewhere, **Switch tabs** opens the Windows Alt+Tab switcher. Keep rolling to cycle through windows, then release Ctrl to choose. Tilt left or right for Back and Forward.
-3. Open **Cursor styles** to compare eight sets on light and dark backgrounds. Each set covers 14 Windows cursor roles and supports 32, 48 and 64 px sizes. Choose **System** to restore your original Windows icons.
+2. Hold **Ctrl** (Control on a Mac) and roll the ball up or down to switch tabs in browsers, File Pilot and other detected tabbed apps. Elsewhere, **Switch tabs** opens the Windows Alt+Tab switcher or the Mac Command+Tab switcher. Keep rolling to cycle, then release the key to choose. Tilt left or right for Back and Forward.
+3. Open **Cursor styles** to compare eight sets on light and dark backgrounds. Each set covers 14 cursor roles and supports 32, 48 and 64 px sizes. Choose **System** to restore the original icons. On a Mac the app applies pointer size; custom system-wide cursor artwork stays on Windows.
 
 ![Office cursor sets: Mac, Porcelain, Ink, Cobalt, Jade, Brass, Garnet and Slate](docs/assets/office-cursors.png)
 
@@ -26,9 +26,11 @@ Type a term such as `shadow`, `double-click` or `DPI` into **Find settings** and
 | Click timing and tracking tests | Calibration |
 | Startup, frame, accent color and brightness | App settings |
 
-**What changes on your PC:** Windows pointer settings apply system-wide, not just to the A1152. Closing the app stops the shortcut remapping but does not undo applied Windows settings. DPI, polling rate, surface, lift-off distance and sensor angle are profile notes, not hardware commands.
+**What changes on your computer:** Pointer settings apply system-wide, not just to the A1152. Closing the app stops the shortcut remapping but does not undo applied pointer settings. DPI, polling rate, surface, lift-off distance and sensor angle are profile notes, not hardware commands.
 
-**Switch tabs** uses Ctrl+Tab or Ctrl+Shift+Tab for recognized apps and windows that expose tab controls to Windows accessibility tools. Custom tab bars that Windows cannot detect may use Alt+Tab instead. The same behavior is available on either wheel axis.
+**Switch tabs** uses Ctrl+Tab or Ctrl+Shift+Tab for recognized apps and windows that expose tab controls to accessibility tools. Custom tab bars that cannot be detected may use Alt+Tab on Windows or Command+Tab on a Mac instead. The same behavior is available on either wheel axis.
+
+On a Mac, grant **Accessibility** and **Input Monitoring** for A1152 Performance in System Settings → Privacy & Security, then reopen the app. Those permissions are what let the click key and wheel shortcuts run.
 
 ## Tune pointer tracking
 
@@ -38,6 +40,8 @@ Open **Calibration → Circle** and trace one lap in either direction. The highl
 
 On Windows, install Node.js 22.12+ from the 22.x line, npm and the [Tauri 2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows) (Rust with the MSVC toolchain, C++ Build Tools and WebView2).
 
+On macOS, install Node.js, npm, Rust and the Xcode Command Line Tools.
+
 From the repository root:
 
 ```powershell
@@ -46,7 +50,7 @@ npm --prefix frontend ci
 npm start
 ```
 
-For a browser preview that **does not change Windows settings**, run `npm run ui` and open `http://127.0.0.1:4315`. To build the Windows installer, run `npm run build` and look in `src-tauri/target/release/bundle/nsis/`.
+For a browser preview that **does not change pointer settings**, run `npm run ui` and open `http://127.0.0.1:4315`. To build the Windows installer, run `npm run build` and look in `src-tauri/target/release/bundle/nsis/`. On a Mac, `npm run build` writes `src-tauri/target/release/bundle/macos/A1152 Performance.app`.
 
 ## Development checks
 

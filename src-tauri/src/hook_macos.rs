@@ -1,0 +1,1457 @@
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock, TryLockError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use core_foundation::base::TCFType;
+use core_foundation::date::CFDate;
+use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext};
+use core_graphics::event::{
+    CGEvent, CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+    CGMouseButton, CallbackResult, EventField, KeyCode, ScrollEventUnit,
+};
+use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use core_graphics::geometry::CGPoint;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter};
+
+use crate::profile::Profile;
+use crate::tab_target::TabDetector;
+
+const MARK: i64 = 0xA1152;
+
+static ENABLED: AtomicBool = AtomicBool::new(false);
+static NATURAL: AtomicBool = AtomicBool::new(false);
+static MIDDLE: AtomicBool = AtomicBool::new(false);
+static SQUEEZE: AtomicBool = AtomicBool::new(false);
+static CLICK: AtomicBool = AtomicBool::new(false);
+static CLICK_KIND: AtomicU32 = AtomicU32::new(0);
+static PHYS: AtomicU32 = AtomicU32::new(0);
+static SYNTH_RIGHT: AtomicBool = AtomicBool::new(false);
+static SCROLL: AtomicBool = AtomicBool::new(false);
+static SWITCH_TRIGGER: AtomicU32 = AtomicU32::new(0);
+static FAST: Mutex<Vec<Plan>> = Mutex::new(Vec::new());
+static RELEASED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+static BUSY: AtomicBool = AtomicBool::new(false);
+static TIMER_ON: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicBool = AtomicBool::new(true);
+static HOOK: Mutex<Global> = Mutex::new(Global::empty());
+static START: OnceLock<Instant> = OnceLock::new();
+static OUTBOUND: Mutex<Option<mpsc::Sender<Outbound>>> = Mutex::new(None);
+static TAP_PORT: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub clicks: u32,
+    pub holds: u32,
+    pub doubles: u32,
+    pub chords: u32,
+    pub drags: u32,
+    pub modifier_down: bool,
+    pub last_kind: String,
+    pub last_detail: String,
+    pub hook_error: String,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            clicks: 0,
+            holds: 0,
+            doubles: 0,
+            chords: 0,
+            drags: 0,
+            modifier_down: false,
+            last_kind: "idle".into(),
+            last_detail: "Modifier is disarmed.".into(),
+            hook_error: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointerEvent {
+    pub kind: String,
+    pub duration_ms: u32,
+    pub detail: String,
+    pub modifier_down: bool,
+    pub clicks: u32,
+    pub holds: u32,
+    pub doubles: u32,
+    pub chords: u32,
+    pub drags: u32,
+}
+
+#[derive(Clone)]
+pub struct HookConfig {
+    pub enabled: bool,
+    pub hold_modifier: String,
+    pub hold_threshold_ms: u32,
+    pub click_passthrough: bool,
+    pub double_tap_ms: u32,
+    pub double_tap_action: String,
+    pub drag_slop_px: i32,
+    pub scroll_action: String,
+    pub chord_action: String,
+    pub debounce_ms: u32,
+    pub natural_scroll: bool,
+    pub middle_action: String,
+    pub squeeze_action: String,
+    pub click_modifier: String,
+    pub scroll_modifier: String,
+    pub scroll_vertical: String,
+    pub scroll_horizontal: String,
+}
+
+impl Default for HookConfig {
+    fn default() -> Self {
+        Self::from_profile(&Profile {
+            id: "code".into(),
+            name: "Code".into(),
+            blurb: String::new(),
+            right: Default::default(),
+            speed: Default::default(),
+            cursor: Default::default(),
+            sensor: Default::default(),
+            productivity: Default::default(),
+            calibration: Default::default(),
+        })
+    }
+}
+
+impl HookConfig {
+    pub fn from_profile(profile: &Profile) -> Self {
+        Self {
+            enabled: profile.right.enabled,
+            hold_modifier: profile.right.hold_modifier.clone(),
+            hold_threshold_ms: profile.right.hold_threshold_ms,
+            click_passthrough: profile.right.click_passthrough,
+            double_tap_ms: profile.right.double_tap_ms,
+            double_tap_action: profile.right.double_tap_action.clone(),
+            drag_slop_px: profile.right.drag_slop_px,
+            scroll_action: profile.right.scroll_action.clone(),
+            chord_action: profile.right.chord_action.clone(),
+            debounce_ms: profile.right.debounce_ms,
+            natural_scroll: profile.speed.natural_scroll,
+            middle_action: profile.productivity.middle_action.clone(),
+            squeeze_action: profile.productivity.squeeze_action.clone(),
+            click_modifier: profile.right.click_modifier.clone(),
+            scroll_modifier: profile.right.scroll_modifier.clone(),
+            scroll_vertical: profile.right.scroll_vertical.clone(),
+            scroll_horizontal: profile.right.scroll_horizontal.clone(),
+        }
+    }
+}
+
+struct RightGesture {
+    down_at: u32,
+    x: i32,
+    y: i32,
+    promoted: bool,
+    dragging: bool,
+    second_tap: bool,
+    chorded: bool,
+    chord_x: i32,
+    chord_y: i32,
+}
+
+struct MiddleGesture {
+    x: i32,
+    y: i32,
+    dragging: bool,
+}
+
+enum Gesture {
+    Idle,
+    Right(RightGesture),
+    Middle(MiddleGesture),
+}
+
+struct Global {
+    config: HookConfig,
+    gesture: Gesture,
+    keys: Vec<u16>,
+    pending_click_at: Option<u32>,
+    last_accepted_up: u32,
+    drop_right_up: bool,
+    reset: bool,
+    synthetic_right: bool,
+    squeeze_at: Option<(i32, i32)>,
+    last_scroll_emit: u32,
+    session: Session,
+    outbox: Vec<PointerEvent>,
+    queued: Vec<Plan>,
+}
+
+impl Global {
+    const fn empty() -> Self {
+        Self {
+            config: HookConfig {
+                enabled: false,
+                hold_modifier: String::new(),
+                hold_threshold_ms: 180,
+                click_passthrough: true,
+                double_tap_ms: 240,
+                double_tap_action: String::new(),
+                drag_slop_px: 8,
+                scroll_action: String::new(),
+                chord_action: String::new(),
+                debounce_ms: 0,
+                natural_scroll: false,
+                middle_action: String::new(),
+                squeeze_action: String::new(),
+                click_modifier: String::new(),
+                scroll_modifier: String::new(),
+                scroll_vertical: String::new(),
+                scroll_horizontal: String::new(),
+            },
+            gesture: Gesture::Idle,
+            keys: Vec::new(),
+            pending_click_at: None,
+            last_accepted_up: 0,
+            drop_right_up: false,
+            reset: false,
+            synthetic_right: false,
+            squeeze_at: None,
+            last_scroll_emit: 0,
+            session: Session {
+                clicks: 0,
+                holds: 0,
+                doubles: 0,
+                chords: 0,
+                drags: 0,
+                modifier_down: false,
+                last_kind: String::new(),
+                last_detail: String::new(),
+                hook_error: String::new(),
+            },
+            outbox: Vec::new(),
+            queued: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Plan {
+    KeyDown(u16),
+    KeyUp(u16),
+    RightDown,
+    RightUp,
+    MiddleDown,
+    MiddleUp,
+    XDown(u16),
+    XUp(u16),
+    Wheel(i32),
+    HWheel(i32),
+    Tap(Vec<u16>),
+    Switch { reverse: bool, hold: bool },
+    EndSwitch,
+}
+
+struct Outbound {
+    plans: Vec<Plan>,
+    events: Vec<PointerEvent>,
+}
+
+pub struct Hook {
+    thread: Mutex<Option<JoinHandle<()>>>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    run_loop: Mutex<Option<CFRunLoop>>,
+}
+
+impl Hook {
+    pub fn start(app: AppHandle) -> Self {
+        START.get_or_init(Instant::now);
+        RUNNING.store(true, Ordering::Release);
+        request_permissions();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (outbound_tx, outbound_rx) = mpsc::channel();
+        *OUTBOUND.lock().unwrap_or_else(|error| error.into_inner()) = Some(outbound_tx.clone());
+        let worker_app = app.clone();
+        let worker = thread::Builder::new()
+            .name("a1152-input".into())
+            .spawn(move || input_thread(worker_app, outbound_rx))
+            .expect("input thread");
+        let thread = thread::Builder::new()
+            .name("a1152-hook".into())
+            .spawn(move || hook_thread(ready_tx, outbound_tx))
+            .expect("hook thread");
+        let run_loop = ready_rx.recv_timeout(Duration::from_secs(2)).ok();
+        Self { thread: Mutex::new(Some(thread)), worker: Mutex::new(Some(worker)), run_loop: Mutex::new(run_loop) }
+    }
+
+    pub fn configure(&self, config: HookConfig) {
+        ENABLED.store(config.enabled, Ordering::Release);
+        NATURAL.store(config.natural_scroll, Ordering::Release);
+        MIDDLE.store(config.middle_action != "system", Ordering::Release);
+        SQUEEZE.store(squeeze_mapped(&config.squeeze_action), Ordering::Release);
+        CLICK.store(key_chosen(&config.click_modifier), Ordering::Release);
+        CLICK_KIND.store(click_kind(&config.click_modifier), Ordering::Release);
+        SCROLL.store(scroll_chosen(&config), Ordering::Release);
+        {
+            let mut global = lock();
+            global.config = config;
+            global.reset = true;
+        }
+        flush_now();
+    }
+
+    pub fn session(&self) -> Session {
+        lock().session.clone()
+    }
+
+    pub fn stop(&self) {
+        ENABLED.store(false, Ordering::Release);
+        RUNNING.store(false, Ordering::Release);
+        if let Some(run_loop) = self.run_loop.lock().unwrap_or_else(|error| error.into_inner()).take() {
+            run_loop.stop();
+        }
+        if let Some(thread) = self.thread.lock().unwrap_or_else(|error| error.into_inner()).take() {
+            let _ = thread.join();
+        }
+        if let Some(worker) = self.worker.lock().unwrap_or_else(|error| error.into_inner()).take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn lock() -> std::sync::MutexGuard<'static, Global> {
+    HOOK.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn now_ms() -> u32 {
+    START.get_or_init(Instant::now).elapsed().as_millis() as u32
+}
+
+fn input_thread(app: AppHandle, inbound: mpsc::Receiver<Outbound>) {
+    let mut switcher = Switcher::default();
+    while let Ok(job) = inbound.recv() {
+        perform(&job.plans, &mut switcher);
+        if job.events.is_empty() {
+            continue;
+        }
+        let events = job.events;
+        let emitter = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            for event in events {
+                let _ = emitter.emit("pointer", &event);
+            }
+        });
+    }
+    switcher.finish();
+}
+
+fn hook_thread(ready: mpsc::Sender<CFRunLoop>, outbound: mpsc::Sender<Outbound>) {
+    *OUTBOUND.lock().unwrap_or_else(|error| error.into_inner()) = Some(outbound);
+    let current = CFRunLoop::get_current();
+    let _ = ready.send(current.clone());
+    PHYS.store(read_physical(), Ordering::Release);
+    let tap = CGEventTap::new(
+        CGEventTapLocation::Session,
+        CGEventTapPlacement::HeadInsertEventTap,
+        CGEventTapOptions::Default,
+        vec![
+            CGEventType::LeftMouseDown,
+            CGEventType::LeftMouseUp,
+            CGEventType::RightMouseDown,
+            CGEventType::RightMouseUp,
+            CGEventType::OtherMouseDown,
+            CGEventType::OtherMouseUp,
+            CGEventType::MouseMoved,
+            CGEventType::LeftMouseDragged,
+            CGEventType::RightMouseDragged,
+            CGEventType::OtherMouseDragged,
+            CGEventType::ScrollWheel,
+            CGEventType::FlagsChanged,
+            CGEventType::KeyDown,
+            CGEventType::KeyUp,
+        ],
+        |_proxy, kind, event| tap_callback(kind, event),
+    );
+    match &tap {
+        Ok(tap) => {
+            unsafe {
+                if let Ok(source) = tap.mach_port().create_runloop_source(0) {
+                    current.add_source(&source, kCFRunLoopCommonModes);
+                }
+            }
+            tap.enable();
+            TAP_PORT.store(tap.mach_port().as_concrete_TypeRef() as usize, Ordering::Release);
+            lock().session.hook_error.clear();
+        }
+        Err(()) => {
+            let mut global = lock();
+            global.session.hook_error = permission_message();
+            global.session.last_detail = "The pointer tap did not install.".into();
+        }
+    }
+    install_timer(&current);
+    while RUNNING.load(Ordering::Acquire) {
+        CFRunLoop::run_in_mode(unsafe { core_foundation::runloop::kCFRunLoopDefaultMode }, Duration::from_millis(250), false);
+        tick();
+    }
+    ENABLED.store(false, Ordering::Release);
+    {
+        let mut global = lock();
+        global.reset = true;
+        global.config.enabled = false;
+    }
+    tick();
+    TAP_PORT.store(0, Ordering::Release);
+    *OUTBOUND.lock().unwrap_or_else(|error| error.into_inner()) = None;
+    drop(tap);
+}
+
+fn enable_tap() {
+    let port = TAP_PORT.load(Ordering::Acquire);
+    if port != 0 {
+        unsafe { CGEventTapEnable(port as _, true) };
+    }
+}
+
+fn install_timer(run_loop: &CFRunLoop) {
+    extern "C" fn timer_popped(_: core_foundation::runloop::CFRunLoopTimerRef, _: *mut std::ffi::c_void) {
+        tick();
+    }
+    let mut context = CFRunLoopTimerContext {
+        version: 0,
+        info: std::ptr::null_mut(),
+        retain: None,
+        release: None,
+        copyDescription: None,
+    };
+    let timer = CFRunLoopTimer::new(CFDate::now().abs_time() + 0.016, 0.016, 0, 0, timer_popped, &mut context);
+    unsafe {
+        run_loop.add_timer(&timer, kCFRunLoopCommonModes);
+    }
+    std::mem::forget(timer);
+}
+
+fn tick() {
+    PHYS.store(read_physical(), Ordering::Release);
+    let trigger = SWITCH_TRIGGER.load(Ordering::Acquire);
+    if trigger != 0 && !click_held(trigger) {
+        SWITCH_TRIGGER.store(0, Ordering::Release);
+        let mut global = lock();
+        global.queued.push(Plan::EndSwitch);
+    }
+    flush_now();
+}
+
+fn flush_now() {
+    let mut plans = FAST.lock().unwrap_or_else(|error| error.into_inner()).drain(..).collect::<Vec<_>>();
+    plans.extend(on_timer(now_ms()));
+    let events = {
+        let mut global = lock();
+        plans.extend(std::mem::take(&mut global.queued));
+        std::mem::take(&mut global.outbox)
+    };
+    publish(plans, events);
+}
+
+fn publish(plans: Vec<Plan>, events: Vec<PointerEvent>) {
+    if plans.is_empty() && events.is_empty() {
+        return;
+    }
+    if let Some(outbound) = OUTBOUND.lock().unwrap_or_else(|error| error.into_inner()).as_ref() {
+        let _ = outbound.send(Outbound { plans, events });
+    }
+}
+
+fn tap_callback(kind: CGEventType, event: &CGEvent) -> CallbackResult {
+    if matches!(kind, CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput) {
+        enable_tap();
+        return CallbackResult::Keep;
+    }
+    if event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) == MARK {
+        return CallbackResult::Keep;
+    }
+    if matches!(kind, CGEventType::FlagsChanged | CGEventType::KeyDown | CGEventType::KeyUp) {
+        update_physical(kind, event);
+        return CallbackResult::Keep;
+    }
+    let location = event.location();
+    let x = location.x as i32;
+    let y = location.y as i32;
+    let button = event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER) as i32;
+    if CLICK.load(Ordering::Acquire)
+        && matches!(kind, CGEventType::LeftMouseDown | CGEventType::LeftMouseUp)
+        && intercept_click(kind)
+    {
+        flush_now();
+        return CallbackResult::Drop;
+    }
+    let busy = BUSY.load(Ordering::Acquire);
+    let interesting = match kind {
+        CGEventType::MouseMoved | CGEventType::LeftMouseDragged | CGEventType::RightMouseDragged | CGEventType::OtherMouseDragged => busy,
+        CGEventType::ScrollWheel => busy || NATURAL.load(Ordering::Acquire) || SCROLL.load(Ordering::Acquire),
+        CGEventType::RightMouseDown | CGEventType::RightMouseUp => busy || ENABLED.load(Ordering::Acquire),
+        CGEventType::OtherMouseDown | CGEventType::OtherMouseUp => {
+            busy || MIDDLE.load(Ordering::Acquire) || SQUEEZE.load(Ordering::Acquire)
+        }
+        CGEventType::LeftMouseDown | CGEventType::LeftMouseUp => busy || CLICK.load(Ordering::Acquire),
+        _ => false,
+    };
+    if !interesting {
+        return CallbackResult::Keep;
+    }
+    let vertical = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_1) as i32;
+    let horizontal = event.get_integer_value_field(EventField::SCROLL_WHEEL_EVENT_DELTA_AXIS_2) as i32;
+    let Some((swallow, flush)) = on_pointer(kind, button, x, y, vertical, horizontal, now_ms()) else {
+        return CallbackResult::Keep;
+    };
+    if flush {
+        flush_now();
+    }
+    if swallow {
+        CallbackResult::Drop
+    } else {
+        CallbackResult::Keep
+    }
+}
+
+fn on_pointer(kind: CGEventType, button: i32, x: i32, y: i32, vertical: i32, horizontal: i32, now: u32) -> Option<(bool, bool)> {
+    let mut global = match HOOK.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    let noted = global.outbox.len();
+    let mut plans = take_reset(&mut global);
+    if !needs_hook(&global.config) {
+        settle(&mut global);
+        let flush = !plans.is_empty() || global.outbox.len() != noted;
+        if flush {
+            global.queued.extend(plans);
+        }
+        return Some((false, flush));
+    }
+    let armed = global.config.enabled;
+    let swallow = match kind {
+        CGEventType::RightMouseDown => armed && on_right_down(&mut global, x, y, now),
+        CGEventType::RightMouseUp => armed && on_right_up(&mut global, &mut plans, x, y, now),
+        CGEventType::MouseMoved | CGEventType::LeftMouseDragged | CGEventType::RightMouseDragged | CGEventType::OtherMouseDragged => {
+            on_move(&mut global, &mut plans, x, y)
+        }
+        CGEventType::ScrollWheel => {
+            let mut swallowed = false;
+            if vertical != 0 {
+                swallowed |= on_wheel(&mut global, &mut plans, vertical, now, true);
+            }
+            if horizontal != 0 {
+                swallowed |= on_wheel(&mut global, &mut plans, horizontal, now, false);
+            }
+            swallowed
+        }
+        CGEventType::LeftMouseDown => on_left_down(&mut global, x, y),
+        CGEventType::LeftMouseUp => on_left_up(&mut global, &mut plans, x, y),
+        CGEventType::OtherMouseDown if button == 2 => on_middle_down(&mut global, x, y),
+        CGEventType::OtherMouseUp if button == 2 => on_middle_up(&mut global, &mut plans, x, y),
+        CGEventType::OtherMouseDown if button >= 3 => on_squeeze_down(&mut global, x, y),
+        CGEventType::OtherMouseUp if button >= 3 => on_squeeze_up(&mut global, &mut plans, x, y),
+        _ => false,
+    };
+    settle(&mut global);
+    let flush = !plans.is_empty() || global.outbox.len() != noted;
+    if flush {
+        global.queued.extend(plans);
+    }
+    Some((swallow, flush))
+}
+
+fn on_timer(now: u32) -> Vec<Plan> {
+    let mut global = lock();
+    let mut plans = take_reset(&mut global);
+    if let Some(at) = global.pending_click_at {
+        if due(now, at) {
+            global.pending_click_at = None;
+            if matches!(global.gesture, Gesture::Idle) && global.config.click_passthrough {
+                plans.push(Plan::RightDown);
+                plans.push(Plan::RightUp);
+                note(&mut global, "click", 0, "Delayed right click.");
+                global.session.clicks += 1;
+            }
+        }
+    }
+    let ready = match &global.gesture {
+        Gesture::Right(right) => {
+            !right.promoted && !right.dragging && !right.second_tap && elapsed(now, right.down_at) >= global.config.hold_threshold_ms
+        }
+        _ => false,
+    };
+    if ready {
+        let (down_at, modifier) = match &global.gesture {
+            Gesture::Right(right) => (right.down_at, global.config.hold_modifier.clone()),
+            _ => (now, global.config.hold_modifier.clone()),
+        };
+        if let Gesture::Right(right) = &mut global.gesture {
+            right.promoted = true;
+        }
+        global.pending_click_at = None;
+        for key in modifier_keys(&modifier) {
+            if !global.keys.contains(&key) {
+                global.keys.push(key);
+                plans.push(Plan::KeyDown(key));
+            }
+        }
+        let detail = format!("Holding {}.", modifier_label(&modifier));
+        note(&mut global, "hold", elapsed(now, down_at), &detail);
+        global.session.holds += 1;
+    }
+    settle(&mut global);
+    plans
+}
+
+fn on_right_down(global: &mut Global, x: i32, y: i32, now: u32) -> bool {
+    if global.drop_right_up {
+        return true;
+    }
+    if global.last_accepted_up != 0 && elapsed(now, global.last_accepted_up) < global.config.debounce_ms {
+        global.drop_right_up = true;
+        return true;
+    }
+    let second = global.pending_click_at.is_some() && global.config.double_tap_action != "none";
+    global.pending_click_at = None;
+    global.gesture = Gesture::Right(RightGesture {
+        down_at: now,
+        x,
+        y,
+        promoted: false,
+        dragging: false,
+        second_tap: second,
+        chorded: false,
+        chord_x: x,
+        chord_y: y,
+    });
+    true
+}
+
+fn on_right_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32, now: u32) -> bool {
+    if global.drop_right_up {
+        global.drop_right_up = false;
+        return true;
+    }
+    let Some((down_at, origin_x, origin_y, second, promoted, dragging)) = (match &global.gesture {
+        Gesture::Right(right) => Some((right.down_at, right.x, right.y, right.second_tap, right.promoted, right.dragging)),
+        _ => None,
+    }) else {
+        return true;
+    };
+    let duration = elapsed(now, down_at);
+    let moved = distance(origin_x, origin_y, x, y);
+    global.gesture = Gesture::Idle;
+    global.last_accepted_up = now;
+    if second {
+        if let Some(keys) = action_keys(&global.config.double_tap_action) {
+            plans.push(Plan::Tap(keys));
+        }
+        let detail = format!("Double tap: {}.", action_label(&global.config.double_tap_action));
+        note(global, "double", duration, &detail);
+        global.session.doubles += 1;
+        return true;
+    }
+    if dragging {
+        if global.config.click_passthrough {
+            plans.push(Plan::RightUp);
+        }
+        note(global, "drag", duration, "Right drag.");
+        return true;
+    }
+    if promoted {
+        plans.extend(release_keys(global));
+        note(global, "hold-end", duration, "Modifier released.");
+        return true;
+    }
+    if global.config.double_tap_action != "none" {
+        global.pending_click_at = Some(now.wrapping_add(global.config.double_tap_ms));
+        note(global, "wait", duration, "Waiting to see if this is a double tap.");
+        return true;
+    }
+    if global.config.click_passthrough && moved <= global.config.drag_slop_px {
+        plans.push(Plan::RightDown);
+        plans.push(Plan::RightUp);
+        note(global, "click", duration, "Right click.");
+        global.session.clicks += 1;
+    } else if !global.config.click_passthrough {
+        note(global, "click", duration, "Short press swallowed.");
+    }
+    true
+}
+
+fn on_move(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> bool {
+    let slop = global.config.drag_slop_px;
+    let passthrough = global.config.click_passthrough;
+    let mut started = false;
+    if let Gesture::Right(right) = &mut global.gesture {
+        if !right.promoted && !right.dragging && !right.second_tap && distance(right.x, right.y, x, y) > slop {
+            right.dragging = true;
+            started = true;
+        }
+    }
+    if started {
+        global.pending_click_at = None;
+        if passthrough {
+            plans.push(Plan::RightDown);
+        }
+        global.session.drags += 1;
+        note(global, "drag", 0, "Right drag started.");
+    }
+    let mut middle_drag = false;
+    if let Gesture::Middle(middle) = &mut global.gesture {
+        if !middle.dragging && distance(middle.x, middle.y, x, y) > slop {
+            middle.dragging = true;
+            middle_drag = true;
+        }
+    }
+    if middle_drag {
+        plans.push(Plan::MiddleDown);
+    }
+    false
+}
+
+fn on_wheel(global: &mut Global, plans: &mut Vec<Plan>, delta: i32, now: u32, vertical: bool) -> bool {
+    if keys_down(&global.config.scroll_modifier) {
+        let action = if vertical { &global.config.scroll_vertical } else { &global.config.scroll_horizontal };
+        if action != "none" {
+            map_scroll(global, plans, action, delta, vertical);
+            if elapsed(now, global.last_scroll_emit) >= 80 {
+                global.last_scroll_emit = now;
+                let axis = if vertical { "up and down" } else { "left and right" };
+                let detail = format!("Wheel {axis}: {action}.");
+                note(global, "scroll", 0, &detail);
+            }
+            return true;
+        }
+    }
+    if !vertical {
+        if global.config.natural_scroll && delta != 0 {
+            plans.push(Plan::HWheel(-delta));
+            return true;
+        }
+        return false;
+    }
+    let promoted = matches!(&global.gesture, Gesture::Right(right) if right.promoted);
+    if promoted && global.config.scroll_action != "none" {
+        match global.config.scroll_action.as_str() {
+            "tabs" => plans.push(Plan::Switch { reverse: delta < 0, hold: false }),
+            "volume" => {
+                let key = if delta > 0 { KeyCode::VOLUME_UP } else { KeyCode::VOLUME_DOWN };
+                plans.push(Plan::Tap(vec![key]));
+            }
+            "zoom" => {
+                if !global.keys.contains(&KeyCode::COMMAND) {
+                    plans.push(Plan::KeyDown(KeyCode::COMMAND));
+                }
+                plans.push(Plan::Wheel(delta));
+                if !global.keys.contains(&KeyCode::COMMAND) {
+                    plans.push(Plan::KeyUp(KeyCode::COMMAND));
+                }
+            }
+            "history" => {
+                let key = if delta > 0 { KeyCode::ANSI_RIGHT_BRACKET } else { KeyCode::ANSI_LEFT_BRACKET };
+                plans.push(Plan::Tap(without_held(&[KeyCode::COMMAND, key], &global.keys)));
+            }
+            _ => {}
+        }
+        if elapsed(now, global.last_scroll_emit) >= 80 {
+            global.last_scroll_emit = now;
+            note(global, "scroll", 0, "Right-hold wheel.");
+        }
+        return true;
+    }
+    if global.config.natural_scroll && delta != 0 {
+        plans.push(Plan::Wheel(-delta));
+        return true;
+    }
+    false
+}
+
+fn map_scroll(global: &Global, plans: &mut Vec<Plan>, action: &str, delta: i32, vertical: bool) {
+    match action {
+        "tabs" => {
+            SWITCH_TRIGGER.store(click_kind(&global.config.scroll_modifier), Ordering::Release);
+            plans.push(Plan::Switch { reverse: delta < 0, hold: true });
+        }
+        "volume" => {
+            let key = if delta > 0 { KeyCode::VOLUME_UP } else { KeyCode::VOLUME_DOWN };
+            plans.push(Plan::Tap(vec![key]));
+        }
+        "zoom" => {
+            let cmd = KeyCode::COMMAND;
+            let already = global.keys.contains(&cmd) || physical_down(cmd);
+            if !already {
+                plans.push(Plan::KeyDown(cmd));
+            }
+            plans.push(if vertical { Plan::Wheel(delta) } else { Plan::HWheel(delta) });
+            if !already {
+                plans.push(Plan::KeyUp(cmd));
+            }
+        }
+        "history" => {
+            let key = if delta > 0 { KeyCode::ANSI_RIGHT_BRACKET } else { KeyCode::ANSI_LEFT_BRACKET };
+            plans.push(Plan::Tap(missing(&[KeyCode::COMMAND, key], &global.keys)));
+        }
+        _ => {}
+    }
+}
+
+fn on_left_down(global: &mut Global, x: i32, y: i32) -> bool {
+    let chord = global.config.chord_action.clone();
+    let Gesture::Right(right) = &mut global.gesture else {
+        return false;
+    };
+    if right.promoted && chord != "none" && !right.chorded {
+        right.chorded = true;
+        right.chord_x = x;
+        right.chord_y = y;
+        return true;
+    }
+    false
+}
+
+fn on_left_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> bool {
+    let Some((chord_x, chord_y)) = (match &global.gesture {
+        Gesture::Right(right) if right.chorded => Some((right.chord_x, right.chord_y)),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let moved = distance(chord_x, chord_y, x, y);
+    if let Gesture::Right(right) = &mut global.gesture {
+        right.chorded = false;
+    }
+    if moved <= global.config.drag_slop_px {
+        if let Some(keys) = action_keys(&global.config.chord_action) {
+            plans.push(Plan::Tap(without_held(&keys, &global.keys)));
+        }
+        let detail = format!("Chord: {}.", action_label(&global.config.chord_action));
+        note(global, "chord", 0, &detail);
+        global.session.chords += 1;
+    }
+    true
+}
+
+fn on_middle_down(global: &mut Global, x: i32, y: i32) -> bool {
+    if global.config.middle_action == "system" || !matches!(global.gesture, Gesture::Idle) {
+        return false;
+    }
+    global.gesture = Gesture::Middle(MiddleGesture { x, y, dragging: false });
+    true
+}
+
+fn on_middle_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> bool {
+    let Some((origin_x, origin_y, dragging)) = (match &global.gesture {
+        Gesture::Middle(middle) => Some((middle.x, middle.y, middle.dragging)),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let moved = distance(origin_x, origin_y, x, y);
+    global.gesture = Gesture::Idle;
+    if dragging {
+        plans.push(Plan::MiddleUp);
+        return true;
+    }
+    if moved <= global.config.drag_slop_px {
+        if let Some(keys) = action_keys(&global.config.middle_action) {
+            plans.push(Plan::Tap(keys));
+        }
+        let detail = format!("Middle click: {}.", action_label(&global.config.middle_action));
+        note(global, "middle", 0, &detail);
+    }
+    true
+}
+
+fn on_squeeze_down(global: &mut Global, x: i32, y: i32) -> bool {
+    if !squeeze_mapped(&global.config.squeeze_action) {
+        return false;
+    }
+    global.squeeze_at = Some((x, y));
+    true
+}
+
+fn on_squeeze_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> bool {
+    let Some((origin_x, origin_y)) = global.squeeze_at.take() else {
+        return squeeze_mapped(&global.config.squeeze_action);
+    };
+    if distance(origin_x, origin_y, x, y) > global.config.drag_slop_px {
+        return true;
+    }
+    let action = global.config.squeeze_action.clone();
+    match action.as_str() {
+        "none" => {}
+        "back" => {
+            plans.push(Plan::XDown(3));
+            plans.push(Plan::XUp(3));
+        }
+        "forward" => {
+            plans.push(Plan::XDown(4));
+            plans.push(Plan::XUp(4));
+        }
+        other => {
+            if let Some(keys) = action_keys(other) {
+                plans.push(Plan::Tap(keys));
+            }
+        }
+    }
+    let detail = format!("Side squeeze: {}.", squeeze_label(&action));
+    note(global, "squeeze", 0, &detail);
+    true
+}
+
+fn squeeze_label(name: &str) -> &str {
+    match name {
+        "none" => "ignored",
+        "back" => "Back",
+        "forward" => "Forward",
+        other => action_label(other),
+    }
+}
+
+fn take_reset(global: &mut Global) -> Vec<Plan> {
+    if !global.reset {
+        return Vec::new();
+    }
+    global.reset = false;
+    global.pending_click_at = None;
+    global.drop_right_up = false;
+    global.squeeze_at = None;
+    global.gesture = Gesture::Idle;
+    let mut plans = release_keys(global);
+    if SWITCH_TRIGGER.swap(0, Ordering::AcqRel) != 0 {
+        plans.push(Plan::EndSwitch);
+    }
+    if global.synthetic_right {
+        global.synthetic_right = false;
+        plans.push(Plan::RightUp);
+    }
+    if global.session.last_kind == "hold" {
+        note(global, "hold-end", 0, "Modifier released.");
+    }
+    plans
+}
+
+fn release_keys(global: &mut Global) -> Vec<Plan> {
+    let plans = global.keys.iter().rev().copied().map(Plan::KeyUp).collect();
+    global.keys.clear();
+    global.session.modifier_down = false;
+    plans
+}
+
+fn settle(global: &mut Global) {
+    global.session.modifier_down = !global.keys.is_empty();
+    let holding = matches!(&global.gesture, Gesture::Right(right) if !right.promoted && !right.dragging && !right.second_tap);
+    let busy = global.reset
+        || global.pending_click_at.is_some()
+        || !global.keys.is_empty()
+        || global.synthetic_right
+        || !matches!(global.gesture, Gesture::Idle);
+    BUSY.store(busy, Ordering::Release);
+    TIMER_ON.store(holding || global.pending_click_at.is_some(), Ordering::Release);
+}
+
+fn note(global: &mut Global, kind: &str, duration: u32, detail: &str) {
+    global.session.last_kind = kind.into();
+    global.session.last_detail = detail.into();
+    global.session.modifier_down = !global.keys.is_empty();
+    global.outbox.push(PointerEvent {
+        kind: kind.into(),
+        duration_ms: duration,
+        detail: detail.into(),
+        modifier_down: global.session.modifier_down,
+        clicks: global.session.clicks,
+        holds: global.session.holds,
+        doubles: global.session.doubles,
+        chords: global.session.chords,
+        drags: global.session.drags,
+    });
+}
+
+fn needs_hook(config: &HookConfig) -> bool {
+    config.enabled
+        || config.natural_scroll
+        || config.middle_action != "system"
+        || squeeze_mapped(&config.squeeze_action)
+        || key_chosen(&config.click_modifier)
+        || scroll_chosen(config)
+}
+
+fn squeeze_mapped(action: &str) -> bool {
+    !action.is_empty() && action != "system"
+}
+
+fn key_chosen(name: &str) -> bool {
+    !name.is_empty() && name != "none"
+}
+
+fn scroll_chosen(config: &HookConfig) -> bool {
+    key_chosen(&config.scroll_modifier) && (config.scroll_vertical != "none" || config.scroll_horizontal != "none")
+}
+
+#[derive(Default)]
+struct Switcher {
+    detector: TabDetector,
+    choosing_window: bool,
+    owns_primary: bool,
+}
+
+impl Switcher {
+    fn step(&mut self, reverse: bool, hold: bool) {
+        let tabs = if self.choosing_window {
+            false
+        } else {
+            let Some(tabs) = self.detector.foreground_has_tabs() else { return };
+            tabs
+        };
+        let keep = switch_chord(tabs, reverse, hold, read_physical(), |key, up| key_input(key, up));
+        self.owns_primary |= keep;
+        self.choosing_window = !tabs && hold;
+    }
+
+    fn finish(&mut self) {
+        if self.owns_primary && PHYS.load(Ordering::Acquire) & key_bit(KeyCode::COMMAND) == 0 {
+            key_input(KeyCode::COMMAND, true);
+        }
+        self.owns_primary = false;
+        self.choosing_window = false;
+    }
+}
+
+fn switch_chord(tabs: bool, reverse: bool, hold: bool, down: u32, mut emit: impl FnMut(u16, bool)) -> bool {
+    let primary = if tabs { KeyCode::CONTROL } else { KeyCode::COMMAND };
+    let group = if tabs { 2 } else { 8 };
+    let required = group | u32::from(reverse);
+    let held = |index: usize| down & (1 << index) != 0;
+    let mut groups = 0;
+    for (index, (_, kind)) in PHYS_KEYS.iter().enumerate() {
+        if held(index) {
+            groups |= kind;
+        }
+    }
+    let press_primary = groups & group == 0;
+    let press_shift = reverse && groups & 1 == 0;
+    if press_primary {
+        emit(primary, false);
+    }
+    for (index, &(key, kind)) in PHYS_KEYS.iter().enumerate() {
+        if held(index) && required & kind == 0 {
+            emit(key, true);
+        }
+    }
+    if press_shift {
+        emit(KeyCode::SHIFT, false);
+    }
+    emit(KeyCode::TAB, false);
+    emit(KeyCode::TAB, true);
+    if press_shift {
+        emit(KeyCode::SHIFT, true);
+    }
+    let keep_primary = !tabs && hold && press_primary;
+    if press_primary && !keep_primary {
+        emit(primary, true);
+    }
+    for (index, &(key, kind)) in PHYS_KEYS.iter().enumerate() {
+        if held(index) && required & kind == 0 {
+            emit(key, false);
+        }
+    }
+    keep_primary
+}
+
+fn perform(plans: &[Plan], switcher: &mut Switcher) {
+    for plan in plans {
+        match plan {
+            Plan::Switch { reverse, hold } => switcher.step(*reverse, *hold),
+            Plan::EndSwitch => switcher.finish(),
+            Plan::KeyDown(key) => key_input(*key, false),
+            Plan::KeyUp(key) => key_input(*key, true),
+            Plan::RightDown => mouse_button(CGEventType::RightMouseDown, CGMouseButton::Right, 1),
+            Plan::RightUp => mouse_button(CGEventType::RightMouseUp, CGMouseButton::Right, 1),
+            Plan::MiddleDown => mouse_button(CGEventType::OtherMouseDown, CGMouseButton::Center, 2),
+            Plan::MiddleUp => mouse_button(CGEventType::OtherMouseUp, CGMouseButton::Center, 2),
+            Plan::XDown(button) => mouse_button(CGEventType::OtherMouseDown, CGMouseButton::Center, i64::from(*button)),
+            Plan::XUp(button) => mouse_button(CGEventType::OtherMouseUp, CGMouseButton::Center, i64::from(*button)),
+            Plan::Wheel(delta) => scroll(*delta, 0),
+            Plan::HWheel(delta) => scroll(0, *delta),
+            Plan::Tap(keys) => {
+                for key in keys {
+                    key_input(*key, false);
+                }
+                for key in keys.iter().rev() {
+                    key_input(*key, true);
+                }
+            }
+        }
+    }
+}
+
+fn source() -> Option<CGEventSource> {
+    CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()
+}
+
+fn cursor() -> CGPoint {
+    source()
+        .and_then(|source| CGEvent::new(source).ok())
+        .map(|event| event.location())
+        .unwrap_or(CGPoint::new(0.0, 0.0))
+}
+
+fn mark(event: &CGEvent) {
+    event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, MARK);
+}
+
+fn key_input(key: u16, up: bool) {
+    let Some(source) = source() else { return };
+    if let Ok(event) = CGEvent::new_keyboard_event(source, key, !up) {
+        event.set_flags(current_flags());
+        mark(&event);
+        event.post(CGEventTapLocation::HID);
+    }
+}
+
+fn mouse_button(kind: CGEventType, button: CGMouseButton, number: i64) {
+    let Some(source) = source() else { return };
+    if let Ok(event) = CGEvent::new_mouse_event(source, kind, cursor(), button) {
+        event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, number);
+        mark(&event);
+        event.post(CGEventTapLocation::HID);
+    }
+}
+
+fn scroll(vertical: i32, horizontal: i32) {
+    let Some(source) = source() else { return };
+    if let Ok(event) = CGEvent::new_scroll_event(source, ScrollEventUnit::LINE, 2, vertical, horizontal, 0) {
+        mark(&event);
+        event.post(CGEventTapLocation::HID);
+    }
+}
+
+fn current_flags() -> CGEventFlags {
+    let bits = PHYS.load(Ordering::Acquire);
+    let mut flags = CGEventFlags::empty();
+    if bits & 0b0000_0011 != 0 {
+        flags |= CGEventFlags::CGEventFlagShift;
+    }
+    if bits & 0b0000_1100 != 0 {
+        flags |= CGEventFlags::CGEventFlagControl;
+    }
+    if bits & 0b0011_0000 != 0 {
+        flags |= CGEventFlags::CGEventFlagAlternate;
+    }
+    if bits & 0b1100_0000 != 0 {
+        flags |= CGEventFlags::CGEventFlagCommand;
+    }
+    flags
+}
+
+fn without_held(keys: &[u16], held: &[u16]) -> Vec<u16> {
+    keys.iter().copied().filter(|key| !held.contains(key)).collect()
+}
+
+fn physical_down(key: u16) -> bool {
+    unsafe { CGEventSourceKeyState(1, key) }
+}
+
+fn keys_down(name: &str) -> bool {
+    click_held(click_kind(name))
+}
+
+fn click_kind(name: &str) -> u32 {
+    match name {
+        "shift" => 1,
+        "ctrl" => 2,
+        "alt" => 3,
+        "win" => 4,
+        "ctrlShift" => 5,
+        "altShift" => 6,
+        "ctrlAlt" => 7,
+        _ => 0,
+    }
+}
+
+const PHYS_KEYS: [(u16, u32); 8] = [
+    (KeyCode::SHIFT, 1),
+    (KeyCode::RIGHT_SHIFT, 1),
+    (KeyCode::CONTROL, 2),
+    (KeyCode::RIGHT_CONTROL, 2),
+    (KeyCode::OPTION, 4),
+    (KeyCode::RIGHT_OPTION, 4),
+    (KeyCode::COMMAND, 8),
+    (KeyCode::RIGHT_COMMAND, 8),
+];
+
+fn read_physical() -> u32 {
+    let mut bits = 0;
+    for (index, (key, _)) in PHYS_KEYS.iter().enumerate() {
+        if physical_down(*key) {
+            bits |= 1 << index;
+        }
+    }
+    bits
+}
+
+fn click_held(kind: u32) -> bool {
+    let bits = PHYS.load(Ordering::Acquire);
+    let shift = bits & 0b0000_0011 != 0;
+    let ctrl = bits & 0b0000_1100 != 0;
+    let alt = bits & 0b0011_0000 != 0;
+    let win = bits & 0b1100_0000 != 0;
+    match kind {
+        1 => shift,
+        2 => ctrl,
+        3 => alt,
+        4 => win,
+        5 => ctrl && shift,
+        6 => alt && shift,
+        7 => ctrl && alt,
+        _ => false,
+    }
+}
+
+fn held_click_keys(kind: u32) -> Vec<u16> {
+    let bits = PHYS.load(Ordering::Acquire);
+    let want = match kind {
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        4 => 8,
+        5 => 1 | 2,
+        6 => 1 | 4,
+        7 => 2 | 4,
+        _ => 0,
+    };
+    PHYS_KEYS
+        .iter()
+        .enumerate()
+        .filter(|(index, (_, group))| bits & (1 << index) != 0 && want & group != 0)
+        .map(|(_, (key, _))| *key)
+        .collect()
+}
+
+fn intercept_click(kind: CGEventType) -> bool {
+    if matches!(kind, CGEventType::LeftMouseDown) {
+        if !click_held(CLICK_KIND.load(Ordering::Acquire)) {
+            return false;
+        }
+        if !SYNTH_RIGHT.swap(true, Ordering::AcqRel) {
+            let keys = held_click_keys(CLICK_KIND.load(Ordering::Acquire));
+            let mut plans = FAST.lock().unwrap_or_else(|error| error.into_inner());
+            for key in &keys {
+                plans.push(Plan::KeyUp(*key));
+            }
+            plans.push(Plan::RightDown);
+            *RELEASED.lock().unwrap_or_else(|error| error.into_inner()) = keys;
+        }
+        return true;
+    }
+    if matches!(kind, CGEventType::LeftMouseUp) && SYNTH_RIGHT.swap(false, Ordering::AcqRel) {
+        let mut plans = FAST.lock().unwrap_or_else(|error| error.into_inner());
+        plans.push(Plan::RightUp);
+        let released = std::mem::take(&mut *RELEASED.lock().unwrap_or_else(|error| error.into_inner()));
+        for key in released {
+            if PHYS.load(Ordering::Acquire) & key_bit(key) != 0 {
+                plans.push(Plan::KeyDown(key));
+            }
+        }
+        return true;
+    }
+    false
+}
+
+fn key_bit(key: u16) -> u32 {
+    PHYS_KEYS
+        .iter()
+        .enumerate()
+        .find(|(_, (code, _))| *code == key)
+        .map(|(index, _)| 1 << index)
+        .unwrap_or(0)
+}
+
+fn update_physical(kind: CGEventType, event: &CGEvent) {
+    let key = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
+    if let Some(bit) = key_bit_opt(key) {
+        let down = if matches!(kind, CGEventType::FlagsChanged) {
+            let flags = event.get_flags();
+            match key {
+                KeyCode::SHIFT | KeyCode::RIGHT_SHIFT => flags.contains(CGEventFlags::CGEventFlagShift),
+                KeyCode::CONTROL | KeyCode::RIGHT_CONTROL => flags.contains(CGEventFlags::CGEventFlagControl),
+                KeyCode::OPTION | KeyCode::RIGHT_OPTION => flags.contains(CGEventFlags::CGEventFlagAlternate),
+                KeyCode::COMMAND | KeyCode::RIGHT_COMMAND => flags.contains(CGEventFlags::CGEventFlagCommand),
+                _ => physical_down(key),
+            }
+        } else {
+            matches!(kind, CGEventType::KeyDown)
+        };
+        if down {
+            PHYS.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            PHYS.fetch_and(!bit, Ordering::AcqRel);
+        }
+    }
+    PHYS.store(read_physical(), Ordering::Release);
+}
+
+fn key_bit_opt(key: u16) -> Option<u32> {
+    let bit = key_bit(key);
+    if bit == 0 { None } else { Some(bit) }
+}
+
+fn missing(keys: &[u16], synthetic: &[u16]) -> Vec<u16> {
+    keys.iter().copied().filter(|key| !synthetic.contains(key) && !physical_down(*key)).collect()
+}
+
+fn modifier_keys(name: &str) -> Vec<u16> {
+    match name {
+        "none" | "" => Vec::new(),
+        "shift" => vec![KeyCode::SHIFT],
+        "ctrl" => vec![KeyCode::CONTROL],
+        "alt" => vec![KeyCode::OPTION],
+        "win" => vec![KeyCode::COMMAND],
+        "ctrlShift" => vec![KeyCode::CONTROL, KeyCode::SHIFT],
+        "altShift" => vec![KeyCode::OPTION, KeyCode::SHIFT],
+        "ctrlAlt" => vec![KeyCode::CONTROL, KeyCode::OPTION],
+        _ => vec![KeyCode::CONTROL],
+    }
+}
+
+fn modifier_label(name: &str) -> &str {
+    match name {
+        "shift" => "Shift",
+        "ctrl" => "Control",
+        "alt" => "Option",
+        "win" => "Command",
+        "ctrlShift" => "Control+Shift",
+        "altShift" => "Option+Shift",
+        "ctrlAlt" => "Control+Option",
+        _ => "Control",
+    }
+}
+
+fn action_label(name: &str) -> &str {
+    match name {
+        "copy" => "Copy",
+        "paste" => "Paste",
+        "undo" => "Undo",
+        "redo" => "Redo",
+        "newTab" => "New tab",
+        "closeTab" => "Close tab",
+        "taskView" => "Mission Control",
+        "system" => "System",
+        _ => "None",
+    }
+}
+
+fn action_keys(name: &str) -> Option<Vec<u16>> {
+    Some(match name {
+        "copy" => vec![KeyCode::COMMAND, KeyCode::ANSI_C],
+        "paste" => vec![KeyCode::COMMAND, KeyCode::ANSI_V],
+        "undo" => vec![KeyCode::COMMAND, KeyCode::ANSI_Z],
+        "redo" => vec![KeyCode::COMMAND, KeyCode::SHIFT, KeyCode::ANSI_Z],
+        "newTab" => vec![KeyCode::COMMAND, KeyCode::ANSI_T],
+        "closeTab" => vec![KeyCode::COMMAND, KeyCode::ANSI_W],
+        "taskView" => vec![KeyCode::CONTROL, KeyCode::UP_ARROW],
+        _ => return None,
+    })
+}
+
+fn distance(x0: i32, y0: i32, x1: i32, y1: i32) -> i32 {
+    let dx = (x0 - x1) as f64;
+    let dy = (y0 - y1) as f64;
+    (dx * dx + dy * dy).sqrt() as i32
+}
+
+fn elapsed(now: u32, then: u32) -> u32 {
+    now.wrapping_sub(then)
+}
+
+fn due(now: u32, at: u32) -> bool {
+    now.wrapping_sub(at) < 0x8000_0000
+}
+
+fn request_permissions() {
+    unsafe {
+        let _ = CGRequestListenEventAccess();
+        let _ = CGRequestPostEventAccess();
+        let _ = AXIsProcessTrusted();
+    }
+}
+
+fn permission_message() -> String {
+    let mut missing = Vec::new();
+    unsafe {
+        if !AXIsProcessTrusted() {
+            missing.push("Accessibility");
+        }
+        if !CGPreflightListenEventAccess() {
+            missing.push("Input Monitoring");
+        }
+        if !CGPreflightPostEventAccess() {
+            missing.push("Accessibility (event posting)");
+        }
+    }
+    if missing.is_empty() {
+        "The pointer tap did not install. Reopen A1152 Performance after granting Accessibility and Input Monitoring.".into()
+    } else {
+        format!(
+            "Grant Accessibility and Input Monitoring for A1152 Performance in System Settings → Privacy & Security, then reopen the app. Missing: {}.",
+            missing.join(", ")
+        )
+    }
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
+    fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestPostEventAccess() -> bool;
+    fn CGEventTapEnable(tap: *mut std::ffi::c_void, enable: bool);
+}
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switch_chords_isolate_the_shortcut_and_restore_both_sides() {
+        for tabs in [false, true] {
+            for reverse in [false, true] {
+                for initial in 0..256 {
+                    let mut down = initial;
+                    let mut tabs_sent = 0;
+                    let keep = switch_chord(tabs, reverse, true, initial, |key, up| {
+                        if key == KeyCode::TAB {
+                            if !up {
+                                tabs_sent += 1;
+                            }
+                            assert_eq!(down & 3 != 0, reverse);
+                            assert_eq!(down & 12 != 0, tabs);
+                            assert_eq!(down & 192 != 0, !tabs);
+                        } else {
+                            let bit = if key == KeyCode::SHIFT { 1 } else { key_bit(key) };
+                            if up {
+                                down &= !bit;
+                            } else {
+                                down |= bit;
+                            }
+                        }
+                    });
+                    assert_eq!(tabs_sent, 1);
+                    assert_eq!(keep, !tabs && initial & 192 == 0);
+                    if keep {
+                        down &= !key_bit(KeyCode::COMMAND);
+                    }
+                    assert_eq!(down, initial);
+                }
+            }
+        }
+    }
+}

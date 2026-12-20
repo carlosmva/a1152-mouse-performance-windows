@@ -98,7 +98,7 @@
                     <section class="panel">
                       <div class="section-heading"><h2>Connected devices</h2><span class="count">{{ devices.length }}</span></div>
                       @if (!devices.length) {
-                        <p class="empty">No mouse is reporting. The profile still drives Windows when you apply it.</p>
+                        <p class="empty">No mouse is reporting. The profile still drives {{ host }} when you apply it.</p>
                       } @else {
                         @for (device of devices; track device.id) {
                           <article class="device">
@@ -108,9 +108,9 @@
                         }
                       }
                       @if (!namedA1152) {
-                        <p class="note">No device reported the name A1152. Speed, cursor, and the click key still apply to the Windows pointer.</p>
+                        <p class="note">No device reported the name A1152. Speed, cursor, and the click key still apply to the {{ host }} pointer.</p>
                       }
-                      <p class="note">Windows speed is {{ system?.pointerSpeed ?? '–' }}, curve {{ system?.curve ?? '–' }}.</p>
+                      <p class="note">{{ mac ? 'Mac' : 'Windows' }} speed is {{ system?.pointerSpeed ?? '–' }}, curve {{ system?.curve ?? '–' }}.</p>
                       @if (drift) { <p class="warn">The live pointer does not match {{ p.name }} yet.</p> }
                       <div class="actions">
                         <button type="button" (click)="commit()">Apply {{ p.name }}</button>
@@ -218,7 +218,7 @@
                 @case ('speed') {
                   <div class="split settings-pair">
                     <section class="panel settings-panel">
-                      <div class="section-heading"><h2>Pointer movement</h2><span class="count">Windows</span></div>
+                      <div class="section-heading"><h2>Pointer movement</h2><span class="count">{{ mac ? 'Mac' : 'Windows' }}</span></div>
                       <label class="slider"><span>Pointer speed <output>{{ p.speed.pointerSpeed }}/20</output></span>
                         <input type="range" min="1" max="20" step="1" [value]="p.speed.pointerSpeed" (input)="range('speed', $event)">
                       </label>
@@ -288,7 +288,7 @@
                           </label>
                         }
                       </div>
-                      <h2 class="settings-label">Windows presets</h2>
+                      <h2 class="settings-label">{{ mac ? 'Mac' : 'Windows' }} presets</h2>
                       <div class="choices cursor-options">
                         @for (option of windowsPresets; track option.id) {
                           <label class="choice" [class.on]="p.cursor.scheme === option.id">
@@ -360,7 +360,7 @@
                       <section class="panel">
                         <div class="section-heading"><h2>Double-click</h2></div>
                         <div class="lab-pad" (pointerdown)="leftPad($event)">Click twice, the way you naturally double-click.</div>
-                        <p>{{ measuredDouble == null ? 'No pair yet.' : ('Gap ' + measuredDouble + ' ms. Windows would use ' + doubleSuggestion + ' ms.') }}</p>
+                        <p>{{ measuredDouble == null ? 'No pair yet.' : ('Gap ' + measuredDouble + ' ms. ' + (mac ? 'This Mac' : 'Windows') + ' would use ' + doubleSuggestion + ' ms.') }}</p>
                         <button type="button" class="primary" [disabled]="measuredDouble == null" (click)="useDouble()">Use this timing</button>
                       </section>
                     }
@@ -423,7 +423,7 @@
                               <span class="note">Trace again to compare.</span>
                             </div>
                           }
-                          <p class="note">{{ desktop ? 'Speed and acceleration apply to Windows and this profile immediately.' : 'Preview only. Use the desktop app to change pointer movement.' }} Saving a score never changes speed.</p>
+                          <p class="note">{{ desktop ? ('Speed and acceleration apply to ' + host + ' and this profile immediately.') : 'Preview only. Use the desktop app to change pointer movement.' }} Saving a score never changes speed.</p>
                         </section>
                       </div>
                     }

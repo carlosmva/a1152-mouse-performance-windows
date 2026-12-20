@@ -8,7 +8,7 @@ export function isDesktop(): boolean {
 
 const preview: AppState = {
   desktop: false,
-  message: 'Preview. Open the desktop app to apply this to Windows.',
+  message: 'Preview. Open the desktop app to apply this to the pointer.',
   devices: [{ name: 'A1152', id: 'VID_0000 PID_1152', a1152: true }],
   session: {
     clicks: 0, holds: 0, doubles: 0, chords: 0, drags: 0,
@@ -90,7 +90,7 @@ export async function commitSettings(settings: Settings): Promise<AppState> {
   if (!isDesktop()) {
     preview.settings = structuredClone(settings);
     preview.system = systemFrom(preview.settings);
-    preview.message = 'Preview only. Windows was not changed.';
+    preview.message = 'Preview only. Pointer settings were not changed.';
     return structuredClone(preview);
   }
   return invoke<AppState>('commit_settings', { settings });
