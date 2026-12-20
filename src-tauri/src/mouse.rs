@@ -7,6 +7,6 @@ mod imp;
 mod imp;
 
 #[cfg(not(any(windows, target_os = "macos")))]
-compile_error!("A1152 Performance builds on Windows and macOS.");
+compile_error!("A1152 Mouse Performance builds on Windows and macOS.");
 
 pub use imp::*;

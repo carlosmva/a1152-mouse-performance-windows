@@ -2044,7 +2044,7 @@ pub fn relaunch() -> Result<(), String> {
     let bundle = exe
         .ancestors()
         .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("app"))
-        .ok_or_else(|| "Quit A1152 Performance and open it again.".to_string())?;
+        .ok_or_else(|| "Quit A1152 Mouse Performance and open it again.".to_string())?;
     std::process::Command::new("open")
         .arg("-n")
         .arg(bundle)
@@ -2077,7 +2077,7 @@ fn open_privacy_pane(anchor: &str) -> Result<(), String> {
     if fallback.success() {
         Ok(())
     } else {
-        Err("Open System Settings → Privacy & Security and turn on A1152 Performance.".into())
+        Err("Open System Settings → Privacy & Security and turn on A1152 Mouse Performance.".into())
     }
 }
 
@@ -2094,7 +2094,7 @@ fn permission_message() -> String {
         missing.push("event posting");
     }
     if missing.is_empty() {
-        "The pointer tap did not install. Reopen A1152 Performance after turning the permissions on.".into()
+        "The pointer tap did not install. Reopen A1152 Mouse Performance after turning the permissions on.".into()
     } else {
         format!(
             "This copy is still blocked. If a switch is already on, turn it off and on, then reopen the app. Missing: {}.",

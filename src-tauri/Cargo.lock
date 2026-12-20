@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "a1152-performance"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "core-foundation",
  "core-graphics",

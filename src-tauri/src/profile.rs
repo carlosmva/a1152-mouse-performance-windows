@@ -89,6 +89,8 @@ pub struct Productivity {
     pub drag_px: u32,
     pub middle_action: String,
     pub squeeze_action: String,
+    /// Minimum side-squeeze hold before a mapped action fires. 0 ignores duration.
+    pub squeeze_hold_ms: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -96,6 +98,7 @@ pub struct Productivity {
 pub struct Calibration {
     pub suggested_hold_ms: Option<u32>,
     pub suggested_double_ms: Option<u32>,
+    pub suggested_squeeze_ms: Option<u32>,
     pub estimated_cpi: Option<u32>,
     pub line_score: Option<u32>,
     pub circle_score: Option<u32>,
@@ -181,6 +184,7 @@ impl Default for Productivity {
             drag_px: 4,
             middle_action: "system".into(),
             squeeze_action: "system".into(),
+            squeeze_hold_ms: 0,
         }
     }
 }
@@ -196,6 +200,7 @@ impl Default for Calibration {
         Self {
             suggested_hold_ms: None,
             suggested_double_ms: None,
+            suggested_squeeze_ms: None,
             estimated_cpi: None,
             line_score: None,
             circle_score: None,
@@ -392,9 +397,13 @@ pub fn sanitize(mut settings: Settings) -> Settings {
             &["system", "none", "back", "forward", "copy", "paste", "undo", "redo", "newTab", "closeTab", "taskView"],
             "system",
         );
+        productivity.squeeze_hold_ms = productivity.squeeze_hold_ms.clamp(0, 800);
         let cal = &mut profile.calibration;
         cal.line_score = cal.line_score.map(|value| value.min(100));
         cal.circle_score = cal.circle_score.map(|value| value.min(100));
+        if let Some(ms) = cal.suggested_squeeze_ms {
+            cal.suggested_squeeze_ms = Some(ms.clamp(0, 800));
+        }
     }
     settings.accent = one_of(&settings.accent, &["amber", "green", "cyan", "magenta", "white"], "amber");
     settings.frame = one_of(&settings.frame, &["silver", "white", "black"], "black");
@@ -469,5 +478,15 @@ mod tests {
         let mut settings = Settings::default();
         settings.profiles[0].cursor.trails = 1;
         assert_eq!(sanitize(settings).profiles[0].cursor.trails, 2);
+    }
+
+    #[test]
+    fn squeeze_hold_ms_round_trips_and_clamps() {
+        let mut settings = Settings::default();
+        settings.profiles[0].productivity.squeeze_hold_ms = 1200;
+        settings.profiles[0].calibration.suggested_squeeze_ms = Some(45);
+        let restored = sanitize(serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap());
+        assert_eq!(restored.profiles[0].productivity.squeeze_hold_ms, 800);
+        assert_eq!(restored.profiles[0].calibration.suggested_squeeze_ms, Some(45));
     }
 }

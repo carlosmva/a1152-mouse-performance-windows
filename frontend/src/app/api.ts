@@ -60,8 +60,8 @@ function profile(
       hideWhileTyping: clickModifier !== 'alt', scheme: clickModifier === 'alt' ? 'precision' : 'phosphor',
     },
     sensor: { liftOff: clickModifier === 'alt' ? 'low' : 'medium', angleDeg: 0, angleSnap: clickModifier === 'alt', surface: clickModifier === 'alt' ? 'hard' : 'cloth' },
-    productivity: { doubleClickMs: 500, dragPx: 4, middleAction, squeezeAction: 'system' },
-    calibration: { suggestedHoldMs: null, suggestedDoubleMs: null, estimatedCpi: null, lineScore: null, circleScore: null, updated: null },
+    productivity: { doubleClickMs: 500, dragPx: 4, middleAction, squeezeAction: 'system', squeezeHoldMs: 0 },
+    calibration: { suggestedHoldMs: null, suggestedDoubleMs: null, suggestedSqueezeMs: null, estimatedCpi: null, lineScore: null, circleScore: null, updated: null },
   };
 }
 
@@ -117,11 +117,62 @@ export async function reopenApp(): Promise<void> {
   await invoke('reopen_app');
 }
 
-export async function liveMouse(): Promise<MouseLive> {
-  if (!isDesktop()) {
-    return { left: false, right: false, middle: false, squeeze: false, scroll: false, hid: false, measuredHz: 0 };
+export function onLiveMouse(handler: (live: MouseLive) => void, onError: (error: unknown) => void): UnlistenFn {
+  if (!isDesktop()) return watchBrowserMouse(handler);
+  let stopped = false;
+  let timer = 0;
+  const poll = async () => {
+    let live: MouseLive;
+    try {
+      live = await invoke<MouseLive>('live_mouse');
+    } catch (error) {
+      if (!stopped) onError(error);
+      return;
+    }
+    if (stopped) return;
+    handler(live);
+    timer = window.setTimeout(poll, 40);
+  };
+  void poll();
+  return () => {
+    stopped = true;
+    window.clearTimeout(timer);
+  };
+}
+
+// Browser preview can only observe the page, not the system mouse.
+function watchBrowserMouse(handler: (live: MouseLive) => void): UnlistenFn {
+  const controller = new AbortController();
+  const options = { signal: controller.signal, capture: true, passive: true };
+  const active = [false, false, false, false, false, false];
+  const timers: number[] = [];
+  const wheel = 5;
+  function report() {
+    handler({
+      left: active[0], middle: active[1], right: active[2],
+      squeeze: active[3] || active[4], scroll: active[wheel], hid: false, measuredHz: 0,
+    });
   }
-  return invoke<MouseLive>('live_mouse');
+  function pulse(index: number, held: boolean) {
+    window.clearTimeout(timers[index]);
+    active[index] = true;
+    report();
+    if (!held) {
+      timers[index] = window.setTimeout(() => { active[index] = false; report(); }, 180);
+    }
+  }
+  function reset() {
+    timers.forEach(id => window.clearTimeout(id));
+    active.fill(false);
+  }
+  window.addEventListener('mousedown', event => pulse(event.button, true), options);
+  window.addEventListener('mouseup', event => pulse(event.button, false), options);
+  window.addEventListener('blur', () => { reset(); report(); }, options);
+  window.addEventListener('wheel', () => pulse(wheel, false), options);
+  return () => {
+    reset();
+    controller.abort();
+  };
 }
 
 export async function openCoffee(): Promise<void> {

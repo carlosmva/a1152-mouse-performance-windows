@@ -75,7 +75,7 @@
                   @if (needsPermissions) {
                     <section class="panel permission-guide">
                       <div class="section-heading"><h2>Allow mouse shortcuts</h2><span class="count">{{ reopenRequired ? 'reopen' : 'needed' }}</span></div>
-                      <p class="lede">Click and wheel shortcuts need Mac permissions for this copy of A1152 Performance. Open each list, turn the app on, then return here. If a switch is already on, turn it off and on, approve the Mac password, then reopen this app.</p>
+                      <p class="lede">Click and wheel shortcuts need Mac permissions for this copy of A1152 Mouse Performance. Open each list, turn the app on, then return here. If a switch is already on, turn it off and on, approve the Mac password, then reopen this app.</p>
                       @if (permissions?.appPath) {
                         <p class="note">Running from {{ permissions?.appPath }}</p>
                       }
@@ -100,11 +100,11 @@
                             <p>{{ reopenRequired ? 'macOS applies these permissions after the app reopens.' : 'After both lists accept this copy, reopen the app if the shortcuts are still waiting.' }}</p>
                           </div>
                           @if (reopenRequired) {
-                            <button type="button" (click)="reopenForPermissions()">Reopen A1152 Performance</button>
+                            <button type="button" (click)="reopenForPermissions()">Reopen A1152 Mouse Performance</button>
                           }
                         </li>
                       </ol>
-                      <p class="note">If A1152 Performance is missing from a list, use the matching Open button so macOS can add it.</p>
+                      <p class="note">If A1152 Mouse Performance is missing from a list, use the matching Open button so macOS can add it.</p>
                     </section>
                   }
                   <section class="panel mouse-panel">
@@ -118,7 +118,7 @@
                       <button type="button" (click)="select('buttons')">Middle <strong>{{ shortcutAction(p.productivity.middleAction) }}</strong></button>
                       <button type="button" (click)="select('speed')">Polling <strong>{{ devicePollingHz ? devicePollingHz + ' Hz' : 'unknown' }}</strong></button>
                     </div>
-                    <p class="note">The top shell is one click switch. Left and right clicks come from the capacitive sensors, the ball is the middle click, and both side pads are the squeeze. A lit part is the sensor you are using. Click a part or a shortcut to open that setting.</p>
+                    <p class="note">Press a mouse button or roll the ball to light up the matching part. The ball is also the middle button. Click a part of the model or a shortcut to open its settings.</p>
                   </section>
                   <div class="split">
                     <section class="panel">
@@ -217,6 +217,12 @@
                       <section class="panel settings-panel">
                         <div class="section-heading"><h2>Side squeeze</h2></div>
                         <p class="note">Both side squeezes send the same button. This mouse reports one squeeze, not a separate left and right squeeze.</p>
+                        @if (!mac) {
+                          <label class="slider"><span>Minimum squeeze hold <output>{{ p.productivity.squeezeHoldMs === 0 ? 'off' : p.productivity.squeezeHoldMs + ' ms' }}</output></span>
+                            <input type="range" min="0" max="400" step="10" [value]="p.productivity.squeezeHoldMs" (input)="range('squeezeHold', $event)">
+                          </label>
+                          <p class="note">Ignores mapped squeeze actions shorter than this. Does not change Windows system behavior. Calibrate under Side squeeze.</p>
+                        }
                         <div class="choices">
                           @for (option of squeezes; track option.id) {
                             <label class="choice" [class.on]="(p.productivity.squeezeAction || 'system') === option.id">
@@ -364,9 +370,41 @@
                               <path [attr.d]="artwork.hand" [attr.fill]="macScheme ? theme.edge : theme.fill" [attr.stroke]="macScheme ? theme.fill : theme.edge"/>
                               <path [attr.d]="artwork.fingers" fill="none" [attr.stroke]="macScheme ? theme.fill : theme.edge" stroke-width="1.15" stroke-linecap="round"/>
                             </svg>
+                            @if (officeScheme(p.cursor.scheme)) {
+                              <svg class="busy" [class.static-busy]="mac" viewBox="0 0 32 32">
+                                <circle class="busy-halo" cx="16" cy="16" r="12.1" [attr.fill]="theme.accent"/>
+                                <circle class="busy-halo inner" cx="16" cy="16" r="10.4" [attr.fill]="theme.fill"/>
+                                <g class="busy-field">
+                                  @for (mote of busyField; track mote.i) {
+                                    <circle [attr.cx]="mote.x" [attr.cy]="mote.y" [attr.r]="mote.r" [attr.fill]="theme.fill"/>
+                                  }
+                                </g>
+                                <g class="busy-orbit">
+                                  @for (mote of busyMotes; track mote.i) {
+                                    <circle [attr.cx]="mote.x" [attr.cy]="mote.y" [attr.r]="mote.r" [attr.fill]="busyTone(theme, mote.tone)" [attr.stroke]="theme.edge" stroke-width="0.32"/>
+                                  }
+                                  <circle class="busy-spark" cx="27.1" cy="16" r="0.78" [attr.fill]="theme.accent"/>
+                                  <circle class="busy-spark lag" cx="25.4" cy="13.2" r="0.58" [attr.fill]="theme.accent"/>
+                                </g>
+                                <circle class="busy-core" cx="16" cy="16" r="3.2" [attr.fill]="theme.fill" [attr.stroke]="theme.edge" stroke-width="1.15"/>
+                                <circle class="busy-core-dot" cx="16" cy="16" r="1.32" [attr.fill]="theme.accent"/>
+                              </svg>
+                            } @else {
+                              <svg viewBox="0 0 32 32">
+                                <circle cx="16" cy="16" r="9" fill="none" [attr.stroke]="theme.edge" stroke-width="6"/>
+                                <circle cx="16" cy="16" r="9" fill="none" [attr.stroke]="theme.fill" stroke-width="3.5"/>
+                                <path d="M16 7a9 9 0 0 1 9 9" fill="none" [attr.stroke]="theme.accent" stroke-width="3.5"/>
+                              </svg>
+                            }
                           </div>
                         }
                       </div>
+                      @if (!mac && officeScheme(p.cursor.scheme)) {
+                        <p class="note">Busy and working-in-background pointers loop as particle animations at {{ pixels }} px. Windows plays the same 12-frame cursor while a program is busy.</p>
+                        <p class="note busy-paused">Busy animation is paused because reduced motion is on. The Windows busy cursor still loops.</p>
+                      } @else if (!mac) {
+                        <p class="note">Windows presets keep your original busy cursor, including its own animation. Choose an office set to install the looping particle pointer.</p>
+                      }
                       <label class="slider"><span>Size <output>{{ pixels }} px</output></span>
                         <input type="range" min="1" [max]="cursorSizes.length" step="1" [value]="p.cursor.size" [attr.aria-valuetext]="pixels + ' pixels'" (input)="range('size', $event)">
                       </label>
@@ -383,6 +421,10 @@
                   <div class="token-row">
                     <button type="button" [attr.aria-pressed]="calMode === 'hold'" (click)="pickCal('hold')">Hold</button>
                     <button type="button" [attr.aria-pressed]="calMode === 'double'" (click)="pickCal('double')">Double-click</button>
+                    <button type="button" [attr.aria-pressed]="calMode === 'click'" (click)="pickCal('click')">Click</button>
+                    @if (!mac) {
+                      <button type="button" [attr.aria-pressed]="calMode === 'squeeze'" (click)="pickCal('squeeze')">Side squeeze</button>
+                    }
                     <button type="button" [attr.aria-pressed]="calMode === 'line'" (click)="pickCal('line')">Line</button>
                     <button type="button" [attr.aria-pressed]="calMode === 'circle'" (click)="pickCal('circle')">Circle</button>
                     <button type="button" [attr.aria-pressed]="calMode === 'distance'" (click)="pickCal('distance')">100 mm</button>
@@ -411,6 +453,46 @@
                         <div class="lab-pad" (pointerdown)="leftPad($event)">Click twice, the way you naturally double-click.</div>
                         <p>{{ measuredDouble == null ? 'No pair yet.' : ('Gap ' + measuredDouble + ' ms. ' + (mac ? 'This Mac' : 'Windows') + ' would use ' + doubleSuggestion + ' ms.') }}</p>
                         <button type="button" class="primary" [disabled]="measuredDouble == null" (click)="useDouble()">Use this timing</button>
+                      </section>
+                    }
+                    @case ('click') {
+                      <section class="panel">
+                        <div class="section-heading"><h2>Left, right and ball click</h2><span class="count">{{ clickSamples.length }}</span></div>
+                        <div class="lab-pad" (contextmenu)="$event.preventDefault()" (pointerdown)="clickPadDown($event)" (pointerup)="clickPadUp($event)">
+                          Click this pad with a light press, then a firmer press. Try left, right, and the scroll ball.
+                        </div>
+                        <p class="note">
+                          Left and right use capacitive touch to choose the side, then one shell switch for the click. The scroll ball has its own pressure sensor: a light press scrolls, a harder press with the shell is middle click. This pad logs which button registered and how long it stayed down, not the force of the press.
+                        </p>
+                        <p>Left {{ clickCount('left') }} · Right {{ clickCount('right') }} · Ball {{ clickCount('middle') }}</p>
+                        <ul class="event-log">
+                          @for (sample of clickSamples; track $index) {
+                            <li><b>{{ sample.side }}</b><span>{{ sample.ms }} ms</span></li>
+                          }
+                        </ul>
+                      </section>
+                    }
+                    @case ('squeeze') {
+                      <section class="panel">
+                        <div class="section-heading"><h2>Side squeeze timing</h2><span class="count">{{ squeezeSamples.length }}</span></div>
+                        <div class="lab-pad" (pointerdown)="squeezePadDown($event)" (pointerup)="squeezePadUp($event)" (auxclick)="$event.preventDefault()">
+                          Squeeze either side pad on the mouse several times: a few light, accidental taps and a few firm, intentional squeezes.
+                        </div>
+                        <p class="note">
+                          The side pads are force sensors, but Windows only reports one squeeze button. This measures how long each squeeze stays down so you can ignore brief bumps when a mapped squeeze action is enabled under Buttons &amp; clicks.
+                        </p>
+                        <ul class="event-log">
+                          @for (sample of squeezeSamples; track $index) {
+                            <li>
+                              <b>{{ sample < (p.productivity.squeezeHoldMs || 120) ? 'light' : 'firm' }}</b>
+                              <span>{{ sample }} ms</span>
+                            </li>
+                          }
+                        </ul>
+                        <div class="actions">
+                          <button type="button" class="primary" [disabled]="suggestedSqueeze() == null" (click)="useSqueeze()">Use {{ suggestedSqueeze() ?? '–' }} ms</button>
+                          <span class="note">Mapped-action hold threshold {{ p.productivity.squeezeHoldMs }} ms (0 = off).</span>
+                        </div>
                       </section>
                     }
                     @case ('distance') {
@@ -505,7 +587,7 @@
                     <div>
                       <section class="panel settings-panel">
                         <div class="section-heading"><h2>Startup</h2></div>
-                        <label class="check-label"><input type="checkbox" [checked]="cfg.startWithWindows" (change)="flag('autostart', $event)"> Start A1152 Performance when you sign in</label>
+                        <label class="check-label"><input type="checkbox" [checked]="cfg.startWithWindows" (change)="flag('autostart', $event)"> Start A1152 Mouse Performance when you sign in</label>
                         <p class="note">Click and wheel shortcuts need the desktop app to stay open.</p>
                       </section>
                       <section class="panel settings-panel">

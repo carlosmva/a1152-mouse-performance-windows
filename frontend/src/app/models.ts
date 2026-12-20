@@ -64,11 +64,14 @@ export interface Productivity {
   dragPx: number;
   middleAction: MiddleAction;
   squeezeAction: SqueezeAction;
+  /** Minimum hold before a mapped squeeze action fires. 0 disables. */
+  squeezeHoldMs: number;
 }
 
 export interface Calibration {
   suggestedHoldMs: number | null;
   suggestedDoubleMs: number | null;
+  suggestedSqueezeMs: number | null;
   estimatedCpi: number | null;
   lineScore: number | null;
   circleScore: number | null;

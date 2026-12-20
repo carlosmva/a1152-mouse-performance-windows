@@ -1,6 +1,6 @@
 import { Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild, inject, input, output } from '@angular/core';
 import * as THREE from 'three';
-import { liveMouse } from './api';
+import { isDesktop, onLiveMouse } from './api';
 import type { MouseLive, Profile } from './models';
 
 type Part = 'left' | 'right' | 'ball' | 'squeeze' | 'middle';
@@ -10,19 +10,26 @@ type Part = 'left' | 'right' | 'ball' | 'squeeze' | 'middle';
   standalone: true,
   template: `
     <div class="mouse-stage">
-      <canvas #view aria-label="A1152 mouse. Click a sensor to open its shortcut."></canvas>
+      <canvas #view aria-label="A1152 mouse. Click a sensor to open its shortcut."
+        (pointerdown)="pick($event)" (pointerup)="release($event)" (pointercancel)="cancelPick()"></canvas>
       <div class="mouse-readout">
         <p><span>Device polling</span><strong>{{ deviceHz() ? deviceHz() + ' Hz' : 'Not reported' }}</strong></p>
-        <p><span>Live reports</span><strong>{{ live.measuredHz }} Hz</strong></p>
-        <p><span>Raw sensors</span><strong>{{ live.hid ? 'On' : 'Off' }}</strong></p>
+        @if (desktop) {
+          <p><span>Live reports</span><strong>{{ live.measuredHz }} Hz</strong></p>
+        }
+        <p><span>Input source</span><strong>{{ !desktop ? 'Browser' : live.hid ? 'Raw HID' : 'System events' }}</strong></p>
         <div class="sensor-row">
-          <span [class.on]="live.left">Left sensor</span>
-          <span [class.on]="live.right">Right sensor</span>
-          <span [class.on]="live.middle">Ball click</span>
-          <span [class.on]="live.squeeze">Squeeze</span>
-          <span [class.on]="live.scroll">Scroll</span>
+          <span [class.on]="lit('left')">Left sensor</span>
+          <span [class.on]="lit('right')">Right sensor</span>
+          <span [class.on]="lit('middle')">Ball click</span>
+          <span [class.on]="lit('squeeze')">Squeeze</span>
+          <span [class.on]="lit('ball')">Scroll</span>
         </div>
-        <p class="note">Left and right come from the capacitive shell. Squeeze is both side pads. Device polling is the mouse report interval. Live reports are the hardware events counted in the last second.</p>
+        @if (liveError) {
+          <p class="warn" role="alert">Live mouse input unavailable: {{ liveError }}</p>
+        } @else {
+          <p class="note">{{ live.hid ? 'Left and right come from the capacitive shell.' : desktop ? 'Highlights follow button and wheel events from all mice, not raw touch sensors.' : 'Preview tracks clicks and scrolling inside this page.' }} Both side pads light up together.</p>
+        }
       </div>
     </div>
   `,
@@ -55,21 +62,36 @@ export class MouseViewComponent implements OnInit, OnDestroy {
   private camera?: THREE.PerspectiveCamera;
   private parts = new Map<Part, THREE.Mesh[]>();
   private extras: THREE.Object3D[] = [];
+  readonly desktop = isDesktop();
+  liveError = '';
   private frame = 0;
-  private poll = 0;
+  private unsubscribe?: () => void;
+  private picked?: Part;
+  private openTimer = 0;
+  private readonly accent = new THREE.Color();
   private ball?: THREE.Mesh;
   private readonly resize = new ResizeObserver(() => this.fit());
 
   ngOnInit(): void {
     const canvas = this.view?.nativeElement;
     if (!canvas) return;
-    this.zone.runOutsideAngular(() => this.start(canvas));
+    this.zone.runOutsideAngular(() => {
+      this.start(canvas);
+      this.unsubscribe = onLiveMouse((live) => {
+        const last = this.live;
+        if (live.left !== last.left || live.right !== last.right || live.middle !== last.middle
+          || live.squeeze !== last.squeeze || live.scroll !== last.scroll
+          || live.hid !== last.hid || live.measuredHz !== last.measuredHz) {
+          this.zone.run(() => { this.live = live; });
+        }
+      }, error => this.zone.run(() => { this.liveError = String(error); }));
+    });
     this.resize.observe(canvas);
-    this.poll = window.setInterval(() => this.refresh(), 40);
   }
 
   ngOnDestroy(): void {
-    window.clearInterval(this.poll);
+    this.unsubscribe?.();
+    this.cancelPick();
     cancelAnimationFrame(this.frame);
     this.resize.disconnect();
     this.renderer?.dispose();
@@ -170,7 +192,7 @@ export class MouseViewComponent implements OnInit, OnDestroy {
     scene.add(shadow);
     this.extras.push(shadow);
 
-    canvas.addEventListener('pointerdown', (event) => this.pick(event));
+    this.accent.setStyle(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ffb000');
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
@@ -270,36 +292,33 @@ export class MouseViewComponent implements OnInit, OnDestroy {
     this.parts.set(part, list);
   }
 
-  private refresh(): void {
-    liveMouse().then((live) => {
-      this.zone.run(() => {
-        this.live = live;
-      });
-    }).catch(() => undefined);
+  protected lit(part: Part): boolean {
+    // Selecting a part with the left button should light the part, not the left sensor.
+    if (this.picked) return this.picked === part;
+    return part === 'ball' ? this.live.scroll : this.live[part];
   }
 
   private paint(): void {
-    const accent = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ffb000');
-    const active: Record<Part, boolean> = {
-      left: this.live.left,
-      right: this.live.right,
-      ball: this.live.scroll || this.live.middle,
-      middle: this.live.middle,
-      squeeze: this.live.squeeze,
-    };
     this.parts.forEach((meshes, part) => {
-      const on = active[part];
-      meshes.forEach((mesh) => {
+      const on = this.lit(part) || (part === 'ball' && this.lit('middle'));
+      for (const mesh of meshes) {
         const material = mesh.material as THREE.MeshStandardMaterial;
-        material.emissive.copy(on ? accent : new THREE.Color(0x000000));
-        material.emissiveIntensity = on ? 0.95 : 0;
-        if (material.transparent) material.opacity = on ? 0.58 : 0;
-      });
+        const intensity = on ? 0.8 : 0;
+        if (material.emissiveIntensity === intensity) continue;
+        material.emissive.copy(this.accent);
+        material.emissiveIntensity = intensity;
+        if (material.transparent) {
+          material.color.copy(this.accent).multiplyScalar(0.35);
+          material.opacity = on ? 0.88 : 0;
+        }
+      }
     });
     if (this.ball && this.live.scroll) this.ball.rotation.x += 0.08;
   }
 
-  private pick(event: PointerEvent): void {
+  pick(event: PointerEvent): void {
+    if (event.button !== 0 || !event.isPrimary) return;
+    this.cancelPick();
     const canvas = this.view?.nativeElement;
     const camera = this.camera;
     const scene = this.scene;
@@ -313,7 +332,24 @@ export class MouseViewComponent implements OnInit, OnDestroy {
     ray.setFromCamera(pointer, camera);
     const hit = ray.intersectObjects(scene.children, true).find((item) => item.object.userData['part']);
     const part = hit?.object.userData['part'] as Part | undefined;
-    if (part) this.zone.run(() => this.openPart.emit(part));
+    if (!part) return;
+    this.picked = part;
+    canvas.setPointerCapture(event.pointerId);
+  }
+
+  release(event: PointerEvent): void {
+    const part = this.picked;
+    if (!part || !event.isPrimary || event.button !== 0) return;
+    // Give a quick click a visible frame before navigation destroys the model.
+    this.openTimer = window.setTimeout(() => {
+      this.picked = undefined;
+      this.openPart.emit(part);
+    }, 180);
+  }
+
+  cancelPick(): void {
+    window.clearTimeout(this.openTimer);
+    this.picked = undefined;
   }
 
   private fit(): void {

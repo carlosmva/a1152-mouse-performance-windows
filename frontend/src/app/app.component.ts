@@ -11,9 +11,11 @@ import {
 } from './models';
 
 type Section = 'overview' | 'cursor' | 'speed' | 'buttons' | 'wheel' | 'calibrate' | 'appearance';
-type CalMode = 'hold' | 'double' | 'line' | 'circle' | 'distance';
+type CalMode = 'hold' | 'double' | 'click' | 'squeeze' | 'line' | 'circle' | 'distance';
+type ClickSide = 'left' | 'right' | 'middle';
 
 interface LogLine { id: number; kind: string; detail: string; }
+interface ClickSample { side: ClickSide; ms: number; }
 
 @Component({
   selector: 'a1152-root',
@@ -86,6 +88,26 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly artwork = artwork;
   readonly schemes = (Object.keys(artwork.sets) as OfficeScheme[]).map(id => ({ id, ...artwork.sets[id] }));
   readonly cursorSizes = [32, 48, 64];
+  readonly busyMotes = Array.from({ length: 8 }, (_, i) => {
+    const angle = i * Math.PI * 2 / 8;
+    return {
+      i,
+      x: 16 + 9.15 * Math.cos(angle),
+      y: 16 + 9.15 * Math.sin(angle),
+      r: i === 0 ? 1.78 : 1.12 + 0.16 * (i % 3),
+      tone: i % 3,
+    };
+  });
+  readonly busyField = Array.from({ length: 10 }, (_, i) => {
+    const seed = i * 2.399963;
+    const radius = 5.2 + (i % 3) * 1.65;
+    return {
+      i,
+      x: 16 + radius * Math.cos(seed),
+      y: 16 + radius * Math.sin(seed),
+      r: 0.52 + 0.20 * ((i * 5) % 4) / 3,
+    };
+  });
   readonly windowsPresets = [
     { id: 'system', label: 'System', note: this.mac ? 'Restore the original pointer size.' : 'Restore your Windows icons.' },
     { id: 'precision', label: 'Precision', note: '32 px, no shadow.' },
@@ -118,8 +140,8 @@ export class AppComponent implements OnInit, OnDestroy {
     },
     cursor: {
       group: 'Mouse', title: 'Cursor styles',
-      lede: 'Compare pointer, text and link icons on light and dark backgrounds.',
-      topics: 'pointer size icons scheme theme office shadow trails snap to default button hide while typing system precision large phosphor '
+      lede: 'Compare pointer, text, link and busy icons on light and dark backgrounds.',
+      topics: 'pointer size icons scheme theme office shadow trails snap to default button hide while typing system precision large phosphor busy wait spinner particle animation '
         + this.schemes.map(set => set.label).join(' '),
     },
     speed: {
@@ -142,8 +164,11 @@ export class AppComponent implements OnInit, OnDestroy {
     },
     calibrate: {
       group: 'Tools', title: 'Calibration',
-      lede: 'Test click timing, trace a shape or measure pointer travel.',
-      topics: 'calibrate test hold threshold double click line circle tracking 100 mm distance CPI DPI',
+      lede: this.mac
+        ? 'Test click timing, trace a shape or measure pointer travel.'
+        : 'Test click and squeeze timing, trace a shape or measure pointer travel.',
+      topics: 'calibrate test hold threshold double click left right middle pressure force duration line circle tracking 100 mm distance CPI DPI'
+        + (this.mac ? '' : ' squeeze side'),
     },
     appearance: {
       group: 'Application', title: 'App settings',
@@ -168,6 +193,8 @@ export class AppComponent implements OnInit, OnDestroy {
   draftName = '';
   log: LogLine[] = [];
   samples: number[] = [];
+  clickSamples: ClickSample[] = [];
+  squeezeSamples: number[] = [];
   measuredDouble: number | null = null;
   trace: TraceResult | null = null;
   previousScore: number | null = null;
@@ -184,6 +211,9 @@ export class AppComponent implements OnInit, OnDestroy {
   permissionBusy = false;
   private rightStarted = 0;
   private leftStarted = 0;
+  private clickStarted = 0;
+  private clickSide: ClickSide | null = null;
+  private squeezeStarted = 0;
   private stroke: Point[] = [];
   private drawing = false;
   private sweepStart: Point | null = null;
@@ -239,13 +269,13 @@ export class AppComponent implements OnInit, OnDestroy {
       {
         id: 'accessibility',
         title: accessibilityPane,
-        detail: `Turn on A1152 Performance in ${accessibilityPane} so the app can send the remapped click and keys. If the switch is already on, turn it off and on, then reopen this copy.`,
+        detail: `Turn on A1152 Mouse Performance in ${accessibilityPane} so the app can send the remapped click and keys. If the switch is already on, turn it off and on, then reopen this copy.`,
         granted: permissions.accessibility,
       },
       {
         id: 'inputMonitoring',
         title: inputPane,
-        detail: `Turn on A1152 Performance in ${inputPane} so the app can see the mouse and the key you hold. If the switch is already on, turn it off and on, then reopen this copy.`,
+        detail: `Turn on A1152 Mouse Performance in ${inputPane} so the app can see the mouse and the key you hold. If the switch is already on, turn it off and on, then reopen this copy.`,
         granted: permissions.inputMonitoring,
       },
     ];
@@ -253,7 +283,7 @@ export class AppComponent implements OnInit, OnDestroy {
       steps.push({
         id: 'eventPosting',
         title: accessibilityPane,
-        detail: `Keep A1152 Performance on in ${accessibilityPane} so remapped clicks and keys can be sent, then reopen the app.`,
+        detail: `Keep A1152 Mouse Performance on in ${accessibilityPane} so remapped clicks and keys can be sent, then reopen the app.`,
         granted: permissions.eventPosting,
       });
     }
@@ -404,7 +434,7 @@ export class AppComponent implements OnInit, OnDestroy {
       await reopenApp();
     } catch (error) {
       this.zone.run(() => {
-        this.status = error instanceof Error ? error.message : 'Quit A1152 Performance and open it again.';
+        this.status = error instanceof Error ? error.message : 'Quit A1152 Mouse Performance and open it again.';
       });
     }
   }
@@ -438,6 +468,8 @@ export class AppComponent implements OnInit, OnDestroy {
       else if (query.includes('line') || query.includes('tracking')) this.calMode = 'line';
       else if (/distance|100|cpi|dpi/.test(query)) this.calMode = 'distance';
       else if (query.includes('double')) this.calMode = 'double';
+      else if (!this.mac && (query.includes('squeeze') || query.includes('side'))) this.calMode = 'squeeze';
+      else if (query.includes('click') || query.includes('pressure') || query.includes('left') || query.includes('right')) this.calMode = 'click';
       else if (query.includes('hold')) this.calMode = 'hold';
     }
     this.filterSettings('');
@@ -454,6 +486,11 @@ export class AppComponent implements OnInit, OnDestroy {
     this.beforeTuning = null;
     this.previousScore = null;
     this.sweepStart = null;
+    this.samples = [];
+    this.clickSamples = [];
+    this.squeezeSamples = [];
+    this.clickStarted = 0;
+    this.squeezeStarted = 0;
     this.clearTrace();
   }
 
@@ -542,6 +579,14 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.schemes.find(set => set.id === id) ?? this.windowsSample;
   }
 
+  officeScheme(id: Scheme): boolean {
+    return id in artwork.sets;
+  }
+
+  busyTone(theme: { fill: string; edge: string; accent: string }, tone: number): string {
+    return tone === 0 ? theme.accent : tone === 1 ? theme.fill : theme.edge;
+  }
+
   scheme(id: Scheme): void {
     const cursor = this.profile?.cursor;
     if (!cursor) return;
@@ -604,7 +649,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.commitSoon();
   }
 
-  range(field: 'hold' | 'doubleTap' | 'slop' | 'debounce' | 'speed' | 'lines' | 'angle' | 'size' | 'trails' | 'doubleClick' | 'drag', event: Event): void {
+  range(field: 'hold' | 'doubleTap' | 'slop' | 'debounce' | 'speed' | 'lines' | 'angle' | 'size' | 'trails' | 'doubleClick' | 'drag' | 'squeezeHold', event: Event): void {
     const profile = this.profile;
     if (!profile) return;
     const value = Number((event.target as HTMLInputElement).value);
@@ -620,6 +665,7 @@ export class AppComponent implements OnInit, OnDestroy {
       case 'trails': profile.cursor.trails = value === 1 ? 2 : value; break;
       case 'doubleClick': profile.productivity.doubleClickMs = value; break;
       case 'drag': profile.productivity.dragPx = value; break;
+      case 'squeezeHold': profile.productivity.squeezeHoldMs = value; break;
     }
     this.commitSoon();
   }
@@ -664,6 +710,55 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
+  clickPadDown(event: PointerEvent): void {
+    const side = this.clickSideOf(event.button);
+    if (!side) return;
+    event.preventDefault();
+    this.capturePad(event);
+    this.clickSide = side;
+    this.clickStarted = performance.now();
+  }
+
+  clickPadUp(event: PointerEvent): void {
+    const side = this.clickSideOf(event.button);
+    if (!side || side !== this.clickSide || !this.clickStarted) return;
+    this.noteClickSample(side, Math.round(performance.now() - this.clickStarted));
+    this.clickStarted = 0;
+    this.clickSide = null;
+  }
+
+  squeezePadDown(event: PointerEvent): void {
+    if (event.button !== 3 && event.button !== 4) return;
+    event.preventDefault();
+    this.capturePad(event);
+    this.squeezeStarted = performance.now();
+  }
+
+  squeezePadUp(event: PointerEvent): void {
+    if ((event.button !== 3 && event.button !== 4) || !this.squeezeStarted) return;
+    this.noteSqueezeSample(Math.round(performance.now() - this.squeezeStarted));
+    this.squeezeStarted = 0;
+  }
+
+  clickCount(side: ClickSide): number {
+    return this.clickSamples.filter((sample) => sample.side === side).length;
+  }
+
+  private clickSideOf(button: number): ClickSide | null {
+    if (button === 0) return 'left';
+    if (button === 2) return 'right';
+    if (button === 1) return 'middle';
+    return null;
+  }
+
+  private capturePad(event: PointerEvent): void {
+    try {
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    } catch {
+      // Some synthetic or already-released pointers cannot be captured.
+    }
+  }
+
   useHold(): void {
     const profile = this.profile;
     const suggested = this.suggestedHold();
@@ -684,6 +779,16 @@ export class AppComponent implements OnInit, OnDestroy {
     this.commit();
   }
 
+  useSqueeze(): void {
+    const profile = this.profile;
+    const suggested = this.suggestedSqueeze();
+    if (!profile || suggested == null) return;
+    profile.productivity.squeezeHoldMs = suggested;
+    profile.calibration.suggestedSqueezeMs = suggested;
+    profile.calibration.updated = new Date().toISOString();
+    this.commit();
+  }
+
   suggestedHold(): number | null {
     const threshold = this.profile?.right.holdThresholdMs ?? 180;
     const clicks = this.samples.filter((ms) => ms < threshold);
@@ -691,6 +796,16 @@ export class AppComponent implements OnInit, OnDestroy {
     if (!clicks.length) return null;
     if (!holds.length) return Math.min(800, Math.max(80, Math.max(...clicks) + 50));
     return Math.min(800, Math.max(80, Math.round((Math.max(...clicks) + Math.min(...holds)) / 2)));
+  }
+
+  suggestedSqueeze(): number | null {
+    const threshold = this.profile?.productivity.squeezeHoldMs ?? 0;
+    const taps = this.squeezeSamples.filter((ms) => ms < (threshold || 120));
+    const firm = this.squeezeSamples.filter((ms) => ms >= (threshold || 120));
+    if (!taps.length) return null;
+    if (!firm.length) return Math.min(800, Math.max(0, Math.max(...taps) + 40));
+    const split = Math.min(800, Math.max(0, Math.round((Math.max(...taps) + Math.min(...firm)) / 2)));
+    return split;
   }
 
   trackDown(event: PointerEvent): void {
@@ -878,6 +993,16 @@ export class AppComponent implements OnInit, OnDestroy {
   private noteSample(ms: number): void {
     if (ms <= 0 || ms > 2000) return;
     this.samples = [ms, ...this.samples].slice(0, 8);
+  }
+
+  private noteClickSample(side: ClickSide, ms: number): void {
+    if (ms <= 0 || ms > 2000) return;
+    this.clickSamples = [{ side, ms }, ...this.clickSamples].slice(0, 12);
+  }
+
+  private noteSqueezeSample(ms: number): void {
+    if (ms <= 0 || ms > 2000) return;
+    this.squeezeSamples = [ms, ...this.squeezeSamples].slice(0, 12);
   }
 
   private localPoint(canvas: HTMLCanvasElement, event: PointerEvent): Point {

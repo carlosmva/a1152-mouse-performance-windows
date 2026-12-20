@@ -1,7 +1,7 @@
 [package]
 name = "a1152-performance"
-version = "0.1.0"
-description = "A1152 Performance pointer console"
+version = "1.0.0"
+description = "A1152 Mouse Performance pointer console"
 authors = ["Carlos Martinez"]
 edition = "2021"
 license = "MIT"
@@ -22,7 +22,10 @@ tauri = { version = "2", features = [] }
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
 windows = { version = "0.61", features = [
+  "ApplicationModel",
   "Win32_Foundation",
+  "Win32_Storage_Packaging_Appx",
+  "Win32_System_WinRT",
   "Win32_System_Com",
   "Win32_System_Ole",
   "Win32_System_Variant",

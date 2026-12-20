@@ -3,8 +3,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::Serialize;
 use winreg::enums::*;
 use winreg::RegKey;
-use windows::core::w;
-use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
+use windows::core::{w, HSTRING};
+use windows::ApplicationModel::{StartupTask, StartupTaskState};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 use windows::Win32::UI::Input::RID_DEVICE_INFO_TYPE;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Input::{
@@ -299,7 +302,32 @@ fn write_cursor_size(size: u32) -> Result<(), String> {
     spi_set(SPI_SETCURSORS, 0, None)
 }
 
+fn store_autostart(enabled: bool) -> windows::core::Result<bool> {
+    let task = StartupTask::GetAsync(&HSTRING::from("A1152MousePerformanceStartup"))?.get()?;
+    let state = match (enabled, task.State()?) {
+        (true, StartupTaskState::Disabled) => task.RequestEnableAsync()?.get()?,
+        (false, StartupTaskState::Enabled) => {
+            task.Disable()?;
+            return Ok(true);
+        }
+        (_, state) => state,
+    };
+    Ok(enabled == matches!(state, StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy))
+}
+
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    // Store installs change location on update. Register the packaged task, not a versioned exe path.
+    let mut length = 0;
+    if unsafe { GetCurrentPackageFullName(&mut length, None) } == ERROR_INSUFFICIENT_BUFFER {
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|error| error.to_string())?;
+        let result = store_autostart(enabled);
+        unsafe { RoUninitialize() };
+        return match result {
+            Ok(true) => Ok(()),
+            Ok(false) => Err("Windows controls this setting. Check Settings > Apps > Startup.".into()),
+            Err(error) => Err(error.to_string()),
+        };
+    }
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
     let (key, _) = hkcu
         .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")

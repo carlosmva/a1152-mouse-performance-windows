@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Mutex, TryLockError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
@@ -19,6 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSLLHOOKSTRUCT, MSG, PM_NOREMOVE, WH_KEYBOARD_LL,
     WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
     WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2,
 };
 
 use crate::profile::Profile;
@@ -73,6 +74,72 @@ pub struct MouseLive {
     pub measured_hz: u32,
 }
 
+// The hook writes deadlines without blocking on the UI thread. A short click can
+// start and finish between two 40 ms polls, so keep it lit briefly after release.
+const PULSE_MS: u64 = 180;
+const WATCH_MS: u64 = 1000;
+
+#[derive(Default)]
+struct LiveInput {
+    left: AtomicU64,
+    right: AtomicU64,
+    middle: AtomicU64,
+    side: [AtomicU64; 2],
+    scroll: AtomicU64,
+    watch_until: AtomicU64,
+    reports: AtomicU32,
+    sample_start: AtomicU64,
+    hz: AtomicU32,
+}
+
+static LIVE: std::sync::LazyLock<LiveInput> = std::sync::LazyLock::new(LiveInput::default);
+
+impl LiveInput {
+    fn record(&self, message: u32, data: u32, now: u64) {
+        self.reports.fetch_add(1, Ordering::Relaxed);
+        let (button, down) = match message {
+            WM_LBUTTONDOWN | WM_LBUTTONUP => (&self.left, message == WM_LBUTTONDOWN),
+            WM_RBUTTONDOWN | WM_RBUTTONUP => (&self.right, message == WM_RBUTTONDOWN),
+            WM_MBUTTONDOWN | WM_MBUTTONUP => (&self.middle, message == WM_MBUTTONDOWN),
+            WM_XBUTTONDOWN | WM_XBUTTONUP => {
+                let second = (data >> 16) as u16 == XBUTTON2;
+                (&self.side[usize::from(second)], message == WM_XBUTTONDOWN)
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => (&self.scroll, false),
+            _ => return,
+        };
+        button.store(if down { u64::MAX } else { now + PULSE_MS }, Ordering::Relaxed);
+    }
+
+    fn clear_buttons(&self) {
+        for button in [&self.left, &self.right, &self.middle, &self.side[0], &self.side[1], &self.scroll] {
+            button.store(0, Ordering::Relaxed);
+        }
+    }
+
+    fn snapshot(&self, now: u64) -> MouseLive {
+        let start = self.sample_start.load(Ordering::Relaxed);
+        let elapsed = now.saturating_sub(start);
+        if start == 0 || elapsed >= 1000 {
+            let reports = self.reports.swap(0, Ordering::Relaxed);
+            let hz = if start == 0 || elapsed > 2 * WATCH_MS { 0 } else { u64::from(reports) * 1000 / elapsed };
+            self.hz.store(hz as u32, Ordering::Relaxed);
+            self.sample_start.store(now, Ordering::Relaxed);
+        }
+        let active = |button: &AtomicU64| button.load(Ordering::Relaxed) > now;
+        MouseLive {
+            left: active(&self.left),
+            right: active(&self.right),
+            middle: active(&self.middle),
+            squeeze: self.side.iter().any(active),
+            scroll: active(&self.scroll),
+            // WH_MOUSE_LL reports physical Windows events, not device-specific HID data.
+            hid: false,
+            measured_hz: self.hz.load(Ordering::Relaxed),
+        }
+    }
+}
+
 impl Default for Session {
     fn default() -> Self {
         Self {
@@ -118,6 +185,7 @@ pub struct HookConfig {
     pub natural_scroll: bool,
     pub middle_action: String,
     pub squeeze_action: String,
+    pub squeeze_hold_ms: u32,
     pub click_modifier: String,
     pub scroll_modifier: String,
     pub scroll_vertical: String,
@@ -156,6 +224,7 @@ impl HookConfig {
             natural_scroll: profile.speed.natural_scroll,
             middle_action: profile.productivity.middle_action.clone(),
             squeeze_action: profile.productivity.squeeze_action.clone(),
+            squeeze_hold_ms: profile.productivity.squeeze_hold_ms,
             click_modifier: profile.right.click_modifier.clone(),
             scroll_modifier: profile.right.scroll_modifier.clone(),
             scroll_vertical: profile.right.scroll_vertical.clone(),
@@ -198,6 +267,7 @@ struct Global {
     reset: bool,
     synthetic_right: bool,
     squeeze_at: Option<(i32, i32)>,
+    squeeze_down_at: Option<u32>,
     last_scroll_emit: u32,
     session: Session,
     outbox: Vec<PointerEvent>,
@@ -221,6 +291,7 @@ impl Global {
                 natural_scroll: false,
                 middle_action: String::new(),
                 squeeze_action: String::new(),
+                squeeze_hold_ms: 0,
                 click_modifier: String::new(),
                 scroll_modifier: String::new(),
                 scroll_vertical: String::new(),
@@ -234,6 +305,7 @@ impl Global {
             reset: false,
             synthetic_right: false,
             squeeze_at: None,
+            squeeze_down_at: None,
             last_scroll_emit: 0,
             session: Session {
                 clicks: 0,
@@ -300,7 +372,7 @@ impl Hook {
         ENABLED.store(config.enabled, Ordering::Release);
         NATURAL.store(config.natural_scroll, Ordering::Release);
         MIDDLE.store(config.middle_action != "system", Ordering::Release);
-        SQUEEZE.store(squeeze_mapped(&config.squeeze_action), Ordering::Release);
+        SQUEEZE.store(needs_hook(&config), Ordering::Release);
         CLICK.store(key_chosen(&config.click_modifier), Ordering::Release);
         CLICK_KIND.store(click_kind(&config.click_modifier), Ordering::Release);
         SCROLL.store(scroll_chosen(&config), Ordering::Release);
@@ -313,15 +385,13 @@ impl Hook {
     }
 
     pub fn live(&self) -> MouseLive {
-        MouseLive {
-            left: false,
-            right: false,
-            middle: false,
-            squeeze: false,
-            scroll: false,
-            hid: false,
-            measured_hz: 0,
+        let now = unsafe { GetTickCount64() };
+        // Overview also works on profiles with every shortcut disabled. Its
+        // mouse-only subscription expires automatically when polling stops.
+        if LIVE.watch_until.swap(now + WATCH_MS, Ordering::Relaxed) <= now {
+            post(self.thread_id, WM_APP_RECONFIG);
         }
+        LIVE.snapshot(now)
     }
 
     pub fn session(&self) -> Session {
@@ -439,7 +509,8 @@ fn publish(outbound: &mpsc::Sender<Outbound>, plans: Vec<Plan>, events: Vec<Poin
 
 fn sync_install(installed: &mut Option<HHOOK>, keys: &mut Option<HHOOK>) {
     let need = needs_hook(&lock().config);
-    if need && installed.is_none() {
+    let mouse = need || LIVE.watch_until.load(Ordering::Relaxed) > unsafe { GetTickCount64() };
+    if mouse && installed.is_none() {
         match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(proc), None, 0) } {
             Ok(handle) => *installed = Some(handle),
             Err(error) => {
@@ -448,11 +519,12 @@ fn sync_install(installed: &mut Option<HHOOK>, keys: &mut Option<HHOOK>) {
                 global.session.last_detail = "The pointer hook did not install.".into();
             }
         }
-    } else if !need {
+    } else if !mouse {
         if let Some(handle) = installed.take() {
             unsafe {
                 let _ = UnhookWindowsHookEx(handle);
             }
+            LIVE.clear_buttons();
         }
     }
     if need && keys.is_none() {
@@ -474,6 +546,7 @@ fn needs_hook(config: &HookConfig) -> bool {
         || config.natural_scroll
         || config.middle_action != "system"
         || squeeze_mapped(&config.squeeze_action)
+        || config.squeeze_hold_ms > 0
         || key_chosen(&config.click_modifier)
         || scroll_chosen(config)
 }
@@ -508,6 +581,9 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         return CallNextHookEx(None, code, wparam, lparam);
     }
     let message = wparam.0 as u32;
+    // Observe before remapping or filtering: a swallowed button is still pressed.
+    let now = GetTickCount64();
+    LIVE.record(message, info.mouseData, now);
     if CLICK.load(Ordering::Acquire) && (message == WM_LBUTTONDOWN || message == WM_LBUTTONUP) && intercept_click(message) {
         post(THREAD_ID.load(Ordering::Acquire), WM_APP_PERFORM);
         return LRESULT(1);
@@ -527,7 +603,7 @@ unsafe extern "system" fn proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
         return CallNextHookEx(None, code, wparam, lparam);
     }
     let delta = ((info.mouseData as u32) >> 16) as i16 as i32;
-    let Some((swallow, flush)) = on_mouse(message, info.pt.x, info.pt.y, delta, GetTickCount()) else {
+    let Some((swallow, flush)) = on_mouse(message, info.pt.x, info.pt.y, delta, now as u32) else {
         return CallNextHookEx(None, code, wparam, lparam);
     };
     if flush {
@@ -552,6 +628,7 @@ fn on_mouse(message: u32, x: i32, y: i32, delta: i32, now: u32) -> Option<(bool,
         && !global.config.natural_scroll
         && global.config.middle_action == "system"
         && !squeeze_mapped(&global.config.squeeze_action)
+        && global.config.squeeze_hold_ms == 0
         && !key_chosen(&global.config.click_modifier)
         && !scroll_chosen(&global.config)
     {
@@ -575,8 +652,8 @@ fn on_mouse(message: u32, x: i32, y: i32, delta: i32, now: u32) -> Option<(bool,
         value if value == WM_MBUTTONDOWN => on_middle_down(&mut global, x, y),
         value if value == WM_MBUTTONUP => on_middle_up(&mut global, &mut plans, x, y),
         0x020D => squeeze_mapped(&global.config.squeeze_action),
-        0x020B => on_squeeze_down(&mut global, x, y),
-        0x020C => on_squeeze_up(&mut global, &mut plans, x, y),
+        0x020B => on_squeeze_down(&mut global, x, y, now),
+        0x020C => on_squeeze_up(&mut global, &mut plans, x, y, now),
         _ => false,
     };
     settle(&mut global);
@@ -891,22 +968,45 @@ fn on_middle_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> b
     true
 }
 
-fn on_squeeze_down(global: &mut Global, x: i32, y: i32) -> bool {
-    if !squeeze_mapped(&global.config.squeeze_action) {
-        return false;
-    }
+fn on_squeeze_down(global: &mut Global, x: i32, y: i32, now: u32) -> bool {
     global.squeeze_at = Some((x, y));
-    true
+    global.squeeze_down_at = Some(now);
+    squeeze_mapped(&global.config.squeeze_action)
 }
 
-fn on_squeeze_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> bool {
+fn on_squeeze_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32, now: u32) -> bool {
+    let mapped = squeeze_mapped(&global.config.squeeze_action);
+    let down_at = global.squeeze_down_at.take();
     let Some((origin_x, origin_y)) = global.squeeze_at.take() else {
-        return squeeze_mapped(&global.config.squeeze_action);
+        return mapped;
     };
+    let duration = down_at.map(|at| elapsed(now, at)).unwrap_or(0);
     if distance(origin_x, origin_y, x, y) > global.config.drag_slop_px {
+        if mapped {
+            note(global, "squeeze", duration, "Side squeeze moved too far.");
+        }
+        return mapped;
+    }
+    let hold_ms = global.config.squeeze_hold_ms;
+    if mapped && hold_ms > 0 && duration < hold_ms {
+        note(
+            global,
+            "squeeze-short",
+            duration,
+            &format!("Side squeeze ignored ({duration} ms, need {hold_ms} ms)."),
+        );
         return true;
     }
     let action = global.config.squeeze_action.clone();
+    if !mapped {
+        note(
+            global,
+            "squeeze",
+            duration,
+            "Side squeeze (duration only; Windows still handles the button).",
+        );
+        return false;
+    }
     match action.as_str() {
         "none" => {}
         "back" => {
@@ -923,8 +1023,8 @@ fn on_squeeze_up(global: &mut Global, plans: &mut Vec<Plan>, x: i32, y: i32) -> 
             }
         }
     }
-    let detail = format!("Side squeeze: {}.", squeeze_label(&action));
-    note(global, "squeeze", 0, &detail);
+    let detail = format!("Side squeeze: {} ({duration} ms).", squeeze_label(&action));
+    note(global, "squeeze", duration, &detail);
     true
 }
 
@@ -945,6 +1045,7 @@ fn take_reset(global: &mut Global) -> Vec<Plan> {
     global.pending_click_at = None;
     global.drop_right_up = false;
     global.squeeze_at = None;
+    global.squeeze_down_at = None;
     global.gesture = Gesture::Idle;
     let mut plans = release_keys(global);
     if SWITCH_TRIGGER.swap(0, Ordering::AcqRel) != 0 {
@@ -1381,6 +1482,56 @@ fn due(now: u32, at: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_buttons_stay_lit_while_held_and_quick_clicks_survive_a_poll() {
+        let input = LiveInput::default();
+        input.record(WM_LBUTTONDOWN, 0, 10);
+        input.record(WM_LBUTTONUP, 0, 12);
+        input.record(WM_RBUTTONDOWN, 0, 20);
+        let live = input.snapshot(40);
+        assert!(live.left && live.right && !live.middle && !live.squeeze && !live.scroll);
+        let held = input.snapshot(3000);
+        assert!(!held.left && held.right);
+        input.record(WM_RBUTTONUP, 0, 3001);
+        input.record(WM_MBUTTONDOWN, 0, 3200);
+        let middle = input.snapshot(3250);
+        assert!(middle.middle && !middle.right && !middle.scroll);
+        input.record(WM_MBUTTONUP, 0, 3251);
+        assert!(!input.snapshot(3251 + PULSE_MS).middle);
+    }
+
+    #[test]
+    fn live_squeeze_tracks_both_buttons_and_resets_after_unhooking() {
+        let input = LiveInput::default();
+        input.record(WM_XBUTTONDOWN, 1 << 16, 10);
+        input.record(WM_XBUTTONDOWN, 2 << 16, 11);
+        input.record(WM_XBUTTONUP, 1 << 16, 12);
+        assert!(input.snapshot(500).squeeze);
+        input.record(WM_XBUTTONUP, 2 << 16, 501);
+        assert!(!input.snapshot(800).squeeze);
+        input.record(WM_XBUTTONDOWN, 1 << 16, 801);
+        assert!(input.snapshot(802).squeeze);
+        input.clear_buttons();
+        assert!(!input.snapshot(803).squeeze);
+    }
+
+    #[test]
+    fn live_wheel_pulses_on_both_axes_and_counts_reports_without_claiming_hid() {
+        let input = LiveInput::default();
+        let start = u64::from(u32::MAX) - 50;
+        input.snapshot(start);
+        for (i, axis) in [WM_MOUSEWHEEL, WM_MOUSEHWHEEL].into_iter().enumerate() {
+            let now = start + 400 * i as u64;
+            input.record(axis, 0, now);
+            let live = input.snapshot(now + 80);
+            assert!(live.scroll && !live.middle && !live.hid);
+            assert!(!input.snapshot(now + 250).scroll);
+        }
+        input.record(WM_MOUSEMOVE, 0, start + 950);
+        assert_eq!(input.snapshot(start + 1000).measured_hz, 3);
+        assert_eq!(input.snapshot(start + 2000).measured_hz, 0);
+    }
 
     #[test]
     fn switch_chords_isolate_the_shortcut_and_restore_both_sides() {

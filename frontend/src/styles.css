@@ -467,7 +467,7 @@ h2 { font-size: 14px; font-weight: 700; color: var(--accent-hi); }
 .cursor-stage { overflow: hidden; border: 1px solid var(--accent-low); }
 .cursor-stage > div {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   place-items: center;
   height: 80px;
 }
@@ -483,6 +483,29 @@ h2 { font-size: 14px; font-weight: 700; color: var(--accent-hi); }
 .cursor-stage.raised svg {
   filter: drop-shadow(calc(var(--size) * .0203) calc(var(--size) * .05) calc(var(--size) * .0328) rgb(0 0 0 / 68%));
 }
+.cursor-stage svg.busy { overflow: visible; stroke: none; stroke-width: 0; }
+.cursor-stage svg.busy circle[stroke] { stroke-width: 0.32; }
+.cursor-stage svg.busy .busy-core { stroke-width: 1.15; }
+.cursor-stage .busy-halo { opacity: 0.16; }
+.cursor-stage .busy-halo.inner { opacity: 0.12; }
+.cursor-stage .busy-field, .cursor-stage .busy-orbit {
+  transform-box: view-box;
+  transform-origin: 16px 16px;
+}
+.cursor-stage .busy-field { animation: busy-drift 2.6s linear infinite; }
+.cursor-stage .busy-orbit { animation: busy-orbit 1s linear infinite; }
+.cursor-stage .busy-halo, .cursor-stage .busy-core, .cursor-stage .busy-core-dot {
+  transform-box: view-box;
+  transform-origin: 16px 16px;
+  animation: busy-pulse 1s ease-in-out infinite;
+}
+.cursor-stage .static-busy * { animation: none; }
+.cursor-stage .busy-spark { opacity: 0.85; }
+.cursor-stage .busy-spark.lag { opacity: 0.4; }
+.busy-paused { display: none; }
+@keyframes busy-orbit { to { transform: rotate(360deg); } }
+@keyframes busy-drift { to { transform: rotate(-360deg); } }
+@keyframes busy-pulse { 50% { opacity: 0.62; transform: scale(1.08); } }
 .actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .permission-guide { margin-bottom: 4px; }
 .permission-steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; }
@@ -534,4 +557,5 @@ h2 { font-size: 14px; font-weight: 700; color: var(--accent-hi); }
 @keyframes blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  .busy-paused { display: block; }
 }

@@ -86,7 +86,7 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building A1152 Performance")
+        .expect("error while building A1152 Mouse Performance")
         .run(|app, event| {
             if matches!(event, RunEvent::Exit) {
                 app.state::<Core>().hook.stop();
