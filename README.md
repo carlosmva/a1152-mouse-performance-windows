@@ -4,7 +4,7 @@
 
 ![Overview with the A1152 mouse, live sensors, and the Design profile](docs/assets/overview.webp)
 
-[Watch the product video](docs/assets/a1152-readme.mp4)
+[Watch the product video](docs/assets/a1152-readme.mp4), with captions and narration.
 
 ## Try the Code profile
 
