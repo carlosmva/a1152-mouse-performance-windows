@@ -321,7 +321,7 @@
                 @case ('cursor') {
                   @let theme = previewTheme(p.cursor.scheme);
                   @let pixels = cursorSizes[p.cursor.size - 1];
-                  @let mac = p.cursor.scheme === 'mac';
+                  @let macScheme = p.cursor.scheme === 'mac';
                   <div class="split cursor-layout">
                     <section class="panel">
                       <div class="section-heading"><h2>Office sets</h2><span class="count">14 roles per set</span></div>
@@ -361,8 +361,8 @@
                               <path [attr.d]="artwork.ibeam" [attr.fill]="theme.fill" [attr.stroke]="theme.edge"/>
                             </svg>
                             <svg viewBox="0 0 32 32">
-                              <path [attr.d]="artwork.hand" [attr.fill]="mac ? theme.edge : theme.fill" [attr.stroke]="mac ? theme.fill : theme.edge"/>
-                              <path [attr.d]="artwork.fingers" fill="none" [attr.stroke]="mac ? theme.fill : theme.edge" stroke-width="1.15" stroke-linecap="round"/>
+                              <path [attr.d]="artwork.hand" [attr.fill]="macScheme ? theme.edge : theme.fill" [attr.stroke]="macScheme ? theme.fill : theme.edge"/>
+                              <path [attr.d]="artwork.fingers" fill="none" [attr.stroke]="macScheme ? theme.fill : theme.edge" stroke-width="1.15" stroke-linecap="round"/>
                             </svg>
                           </div>
                         }
