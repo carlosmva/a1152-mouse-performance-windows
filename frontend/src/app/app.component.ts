@@ -1,12 +1,13 @@
 import { Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
+import { MouseViewComponent } from './mouse-view.component';
 import { ACCENTS, Accent, applyAccent, saveAccent } from './accent';
-import { commitSettings, isDesktop, loadState, onPointer, windowCommand } from './api';
+import { commitSettings, guidePermission, isDesktop, loadState, onPointer, openCoffee, reopenApp, windowCommand } from './api';
 import artwork from './cursor-art.json';
 import { guideRadius, measureTrace, recommend } from './tracking';
 import type { Point, TraceResult, TrackingSettings } from './tracking';
 import {
   AppState, Curve, DPI_STAGES, Device, FrameColor, LiftOff, MiddleAction, ModifierId, POLL_RATES, SqueezeAction,
-  GestureEvent, OfficeScheme, Profile, Scheme, ScrollAction, Session, Settings, Surface, SystemMouse, estimateCpi, nearestDpi,
+  GestureEvent, OfficeScheme, Permissions, Profile, Scheme, ScrollAction, Session, Settings, Surface, SystemMouse, estimateCpi, nearestDpi,
 } from './models';
 
 type Section = 'overview' | 'cursor' | 'speed' | 'buttons' | 'wheel' | 'calibrate' | 'appearance';
@@ -18,6 +19,7 @@ interface LogLine { id: number; kind: string; detail: string; }
   selector: 'a1152-root',
   standalone: true,
   templateUrl: './app.component.html',
+  imports: [MouseViewComponent],
 })
 export class AppComponent implements OnInit, OnDestroy {
   private readonly zone = inject(NgZone);
@@ -30,6 +32,8 @@ export class AppComponent implements OnInit, OnDestroy {
   @ViewChild('stage') private stage?: ElementRef<HTMLDivElement>;
 
   readonly desktop = isDesktop();
+  readonly mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  readonly host = this.mac ? 'this Mac' : 'Windows';
   readonly accents = ACCENTS;
   readonly frames: { id: FrameColor; label: string }[] = [
     { id: 'silver', label: 'Silver' },
@@ -39,18 +43,20 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly keys: { id: ModifierId; label: string }[] = [
     { id: 'none', label: 'None' },
     { id: 'shift', label: 'Shift' },
-    { id: 'ctrl', label: 'Ctrl' },
-    { id: 'alt', label: 'Alt' },
-    { id: 'win', label: 'Win' },
-    { id: 'ctrlShift', label: 'Ctrl+Shift' },
-    { id: 'altShift', label: 'Alt+Shift' },
-    { id: 'ctrlAlt', label: 'Ctrl+Alt' },
+    { id: 'ctrl', label: this.mac ? 'Control' : 'Ctrl' },
+    { id: 'alt', label: this.mac ? 'Option' : 'Alt' },
+    { id: 'win', label: this.mac ? 'Command' : 'Win' },
+    { id: 'ctrlShift', label: this.mac ? 'Control+Shift' : 'Ctrl+Shift' },
+    { id: 'altShift', label: this.mac ? 'Option+Shift' : 'Alt+Shift' },
+    { id: 'ctrlAlt', label: this.mac ? 'Control+Option' : 'Ctrl+Alt' },
   ];
   readonly scrolls: { id: ScrollAction; label: string; note: string }[] = [
     { id: 'none', label: 'Leave the wheel', note: 'The wheel keeps its normal job.' },
-    { id: 'tabs', label: 'Switch tabs', note: 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through windows with Alt+Tab. Release the key to choose.' },
+    { id: 'tabs', label: 'Switch tabs', note: this.mac
+      ? 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through apps with Command+Tab. Release the key to choose.'
+      : 'Roll up for next, down for previous. Without tabs, keep rolling to cycle through windows with Alt+Tab. Release the key to choose.' },
     { id: 'volume', label: 'Volume', note: 'Wheel away raises the volume.' },
-    { id: 'zoom', label: 'Zoom', note: 'Wheel away zooms in, as Ctrl+wheel.' },
+    { id: 'zoom', label: 'Zoom', note: this.mac ? 'Wheel away zooms in, as Command+wheel.' : 'Wheel away zooms in, as Ctrl+wheel.' },
     { id: 'history', label: 'Back and forward', note: 'Wheel toward you goes back.' },
   ];
   readonly middles: { id: MiddleAction; label: string; note: string }[] = [
@@ -58,10 +64,10 @@ export class AppComponent implements OnInit, OnDestroy {
     { id: 'paste', label: 'Paste', note: 'A click pastes. A drag still autoscrolls.' },
     { id: 'closeTab', label: 'Close tab', note: 'A click closes the tab.' },
     { id: 'undo', label: 'Undo', note: 'A click undoes.' },
-    { id: 'taskView', label: 'Task view', note: 'A click opens task view.' },
+    { id: 'taskView', label: 'Task view', note: this.mac ? 'A click opens Mission Control.' : 'A click opens task view.' },
   ];
   readonly squeezes: { id: SqueezeAction; label: string; note: string }[] = [
-    { id: 'system', label: 'Back', note: 'Leave the Windows back button.' },
+    { id: 'system', label: 'Back', note: this.mac ? 'Leave the Mac back button.' : 'Leave the Windows back button.' },
     { id: 'none', label: 'Ignore', note: 'Swallow the squeeze and do nothing.' },
     { id: 'forward', label: 'Forward', note: 'Go forward.' },
     { id: 'copy', label: 'Copy', note: 'Copy the selection.' },
@@ -70,18 +76,18 @@ export class AppComponent implements OnInit, OnDestroy {
     { id: 'redo', label: 'Redo', note: 'Redo.' },
     { id: 'newTab', label: 'New tab', note: 'Open a new tab.' },
     { id: 'closeTab', label: 'Close tab', note: 'Close the tab.' },
-    { id: 'taskView', label: 'Task view', note: 'Open task view.' },
+    { id: 'taskView', label: 'Task view', note: this.mac ? 'Open Mission Control.' : 'Open task view.' },
   ];
   readonly curves: { id: Curve; label: string; note: string }[] = [
     { id: 'flat', label: 'Flat', note: 'No pointer acceleration. The hand and the pointer match.' },
-    { id: 'standard', label: 'Windows', note: 'Enhance pointer precision, the system curve.' },
+    { id: 'standard', label: this.mac ? 'Mac' : 'Windows', note: 'Enhance pointer precision, the system curve.' },
     { id: 'snappy', label: 'Snappy', note: 'Acceleration starts after a shorter flick.' },
   ];
   readonly artwork = artwork;
   readonly schemes = (Object.keys(artwork.sets) as OfficeScheme[]).map(id => ({ id, ...artwork.sets[id] }));
   readonly cursorSizes = [32, 48, 64];
   readonly windowsPresets = [
-    { id: 'system', label: 'System', note: 'Restore your Windows icons.' },
+    { id: 'system', label: 'System', note: this.mac ? 'Restore the original pointer size.' : 'Restore your Windows icons.' },
     { id: 'precision', label: 'Precision', note: '32 px, no shadow.' },
     { id: 'phosphor', label: 'Phosphor', note: '48 px, hide while typing.' },
     { id: 'large', label: 'Large', note: '64 px with shadow.' },
@@ -108,7 +114,7 @@ export class AppComponent implements OnInit, OnDestroy {
     overview: {
       group: 'Workspace', title: 'Overview',
       lede: 'Manage profiles, check connected devices and review recent activity.',
-      topics: 'profiles copy remove devices session activity log',
+      topics: 'profiles copy remove devices session activity log permissions accessibility input monitoring',
     },
     cursor: {
       group: 'Mouse', title: 'Cursor styles',
@@ -118,7 +124,9 @@ export class AppComponent implements OnInit, OnDestroy {
     },
     speed: {
       group: 'Mouse', title: 'Speed & sensor',
-      lede: 'Adjust Windows pointer movement and save sensor preferences for this profile.',
+      lede: this.mac
+        ? 'Adjust Mac pointer movement and save sensor preferences for this profile.'
+        : 'Adjust Windows pointer movement and save sensor preferences for this profile.',
       topics: 'pointer movement sensitivity acceleration curve precision flat snappy DPI polling rate Hz lift off distance surface angle snap '
         + this.surfaces.map(item => item.label).join(' '),
     },
@@ -172,6 +180,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private commitBusy = false;
   private commitQueued = false;
   private unlisten: (() => void) | null = null;
+  private permissionTimer = 0;
+  permissionBusy = false;
   private rightStarted = 0;
   private leftStarted = 0;
   private stroke: Point[] = [];
@@ -205,9 +215,54 @@ export class AppComponent implements OnInit, OnDestroy {
   get keysLive(): boolean {
     const right = this.profile?.right;
     if (!right) return false;
+    if (this.needsPermissions) return false;
     const wheel = (right.scrollModifier || 'none') !== 'none'
       && ((right.scrollVertical || 'none') !== 'none' || (right.scrollHorizontal || 'none') !== 'none');
     return (right.clickModifier || 'none') !== 'none' || wheel;
+  }
+
+  get permissions(): Permissions | null {
+    return this.session?.permissions ?? null;
+  }
+
+  get needsPermissions(): boolean {
+    const permissions = this.permissions;
+    return this.desktop && this.mac && !!permissions && !permissions.tapInstalled;
+  }
+
+  get permissionSteps(): { id: 'accessibility' | 'inputMonitoring' | 'eventPosting'; title: string; detail: string; granted: boolean }[] {
+    const permissions = this.permissions;
+    if (!permissions) return [];
+    const accessibilityPane = permissions.accessibilityPane || 'Accessibility';
+    const inputPane = permissions.inputPane || 'Input Monitoring';
+    const steps: { id: 'accessibility' | 'inputMonitoring' | 'eventPosting'; title: string; detail: string; granted: boolean }[] = [
+      {
+        id: 'accessibility',
+        title: accessibilityPane,
+        detail: `Turn on A1152 Performance in ${accessibilityPane} so the app can send the remapped click and keys. If the switch is already on, turn it off and on, then reopen this copy.`,
+        granted: permissions.accessibility,
+      },
+      {
+        id: 'inputMonitoring',
+        title: inputPane,
+        detail: `Turn on A1152 Performance in ${inputPane} so the app can see the mouse and the key you hold. If the switch is already on, turn it off and on, then reopen this copy.`,
+        granted: permissions.inputMonitoring,
+      },
+    ];
+    if (permissions.accessibility && !permissions.eventPosting) {
+      steps.push({
+        id: 'eventPosting',
+        title: accessibilityPane,
+        detail: `Keep A1152 Performance on in ${accessibilityPane} so remapped clicks and keys can be sent, then reopen the app.`,
+        granted: permissions.eventPosting,
+      });
+    }
+    return steps;
+  }
+
+  get reopenRequired(): boolean {
+    const permissions = this.permissions;
+    return !!permissions && permissions.accessibility && permissions.inputMonitoring && permissions.eventPosting && !permissions.tapInstalled;
   }
 
   keyLabel(id: ModifierId | undefined): string {
@@ -271,6 +326,22 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.devices.some((device) => device.a1152);
   }
 
+  get devicePollingHz(): number {
+    return this.devices.find((device) => device.a1152)?.pollingHz
+      ?? this.devices.find((device) => (device.pollingHz ?? 0) > 0)?.pollingHz
+      ?? 0;
+  }
+
+  openMousePart(part: string): void {
+    this.select(part === 'ball' ? 'wheel' : 'buttons');
+  }
+
+  shortcutAction(id: string | undefined): string {
+    if (!id || id === 'none' || id === 'system') return id === 'system' ? 'System' : 'None';
+    if (id === 'taskView') return this.mac ? 'Mission Control' : 'Task view';
+    return id;
+  }
+
   get screenFilter(): string | null {
     const brightness = this.settings?.brightness ?? 100;
     return brightness === 100 ? null : `brightness(${brightness}%)`;
@@ -290,15 +361,71 @@ export class AppComponent implements OnInit, OnDestroy {
       this.status = error instanceof Error ? error.message : 'Could not read settings';
     }
     this.unlisten = await onPointer((event) => this.zone.run(() => this.onPointerEvent(event)));
+    this.watchPermissions();
   }
 
   ngOnDestroy(): void {
     this.unlisten?.();
     this.trackResize.disconnect();
     window.clearTimeout(this.commitTimer);
+    window.clearInterval(this.permissionTimer);
+  }
+
+  async openPermission(step: 'accessibility' | 'inputMonitoring' | 'eventPosting'): Promise<void> {
+    if (!this.desktop || this.permissionBusy) return;
+    this.permissionBusy = true;
+    try {
+      const state = await guidePermission(step);
+      this.zone.run(() => this.applyState(state, true));
+    } catch (error) {
+      this.zone.run(() => {
+        this.status = error instanceof Error ? error.message : 'Could not open the permission settings';
+      });
+    } finally {
+      this.permissionBusy = false;
+    }
+  }
+
+  async checkPermissions(): Promise<void> {
+    if (!this.desktop) return;
+    try {
+      const state = await guidePermission('check');
+      this.zone.run(() => this.applyState(state, true));
+    } catch (error) {
+      this.zone.run(() => {
+        this.status = error instanceof Error ? error.message : 'Could not check permissions';
+      });
+    }
+  }
+
+  async reopenForPermissions(): Promise<void> {
+    if (!this.desktop) return;
+    try {
+      await reopenApp();
+    } catch (error) {
+      this.zone.run(() => {
+        this.status = error instanceof Error ? error.message : 'Quit A1152 Performance and open it again.';
+      });
+    }
+  }
+
+  private watchPermissions(): void {
+    if (!this.desktop || !this.mac) return;
+    this.permissionTimer = window.setInterval(() => {
+      if (!this.needsPermissions) return;
+      void this.checkPermissions();
+    }, 1500);
   }
 
   async closeWindow(): Promise<void> { await windowCommand('window_close'); }
+
+  async openCoffee(): Promise<void> {
+    try {
+      await openCoffee();
+    } catch (error) {
+      this.status = error instanceof Error ? error.message : 'Could not open the coffee page';
+    }
+  }
   async minimizeWindow(): Promise<void> { await windowCommand('window_minimize'); }
   async toggleMaximize(): Promise<void> { this.maximized = await windowCommand('window_toggle_maximize'); }
 
@@ -721,6 +848,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.session = state.session;
     this.devices = state.devices;
     this.status = state.message;
+    if (this.needsPermissions && this.session && !this.session.hookError) {
+      this.session = { ...this.session, hookError: 'Follow the permission steps to turn on the click key and wheel shortcuts.' };
+    }
     const accent = ACCENTS.find((item) => item.id === state.settings.accent)?.id ?? 'amber';
     saveAccent(accent);
     applyAccent(accent);

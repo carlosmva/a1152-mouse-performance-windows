@@ -255,6 +255,7 @@ input[type="range"]:focus { box-shadow: none; }
 .drag-handle { position: absolute; inset: 0; z-index: 0; cursor: move; }
 .chrome button { cursor: pointer; }
 .header-actions { display: flex; align-items: center; gap: 12px; }
+.coffee-link { color: var(--accent-hi); white-space: nowrap; }
 .auth-pill { max-width: 280px; overflow: hidden; text-overflow: ellipsis; color: var(--accent-dim); }
 .auth-pill.connected { color: var(--accent-hi); }
 .crt-badge, .crt-base {
@@ -374,6 +375,8 @@ h2 { font-size: 14px; font-weight: 700; color: var(--accent-hi); }
 .stage { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px 28px 28px; }
 .main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .split { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(240px, 0.7fr); gap: 8px 18px; }
+.shortcut-row { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; }
+.mouse-panel { margin-top: 18px; }
 .settings-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 .settings-panel, .profile-tools { display: grid; gap: 12px; min-width: 0; }
 .settings-panel { grid-template-columns: minmax(0, 1fr); padding: 20px 16px 16px; }
@@ -481,6 +484,20 @@ h2 { font-size: 14px; font-weight: 700; color: var(--accent-hi); }
   filter: drop-shadow(calc(var(--size) * .0203) calc(var(--size) * .05) calc(var(--size) * .0328) rgb(0 0 0 / 68%));
 }
 .actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.permission-guide { margin-bottom: 4px; }
+.permission-steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 10px; }
+.permission-steps li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: start;
+  padding: 8px 0;
+  border-top: 1px dashed var(--accent-low);
+}
+.permission-steps li:first-child { border-top: 0; }
+.permission-steps strong { color: var(--accent-hi); }
+.permission-steps p { margin: 4px 0 0; color: var(--accent-dim); font-size: 12px; }
+.permission-steps li.done strong, .permission-steps li.done p { color: var(--accent); }
 .inline-add { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 .inline-add label { flex: 1; min-width: 155px; overflow-wrap: anywhere; }
 

@@ -110,6 +110,16 @@ export interface SystemMouse {
   cursorSize: number;
 }
 
+export interface Permissions {
+  accessibility: boolean;
+  inputMonitoring: boolean;
+  eventPosting: boolean;
+  tapInstalled: boolean;
+  accessibilityPane: string;
+  inputPane: string;
+  appPath: string;
+}
+
 export interface Session {
   clicks: number;
   holds: number;
@@ -120,12 +130,24 @@ export interface Session {
   lastKind: string;
   lastDetail: string;
   hookError: string;
+  permissions?: Permissions;
 }
 
 export interface Device {
   name: string;
   id: string;
   a1152: boolean;
+  pollingHz?: number;
+}
+
+export interface MouseLive {
+  left: boolean;
+  right: boolean;
+  middle: boolean;
+  squeeze: boolean;
+  scroll: boolean;
+  hid: boolean;
+  measuredHz: number;
 }
 
 export interface AppState {

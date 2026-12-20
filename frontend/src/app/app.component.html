@@ -16,8 +16,9 @@
         </div>
         <div class="chrome-gap" data-tauri-drag-region></div>
         <div class="header-actions">
+          <button class="coffee-link" type="button" (click)="openCoffee()">Buy me a coffee</button>
           <span class="auth-pill" [class.connected]="keysLive">
-            {{ keysLive ? 'KEYS LIVE' : 'KEYS OFF' }}
+            {{ needsPermissions ? 'NEEDS ACCESS' : (keysLive ? 'KEYS LIVE' : 'KEYS OFF') }}
           </span>
         </div>
       </header>
@@ -71,6 +72,54 @@
               @if (activeOf(cfg); as p) {
               @switch (section) {
                 @case ('overview') {
+                  @if (needsPermissions) {
+                    <section class="panel permission-guide">
+                      <div class="section-heading"><h2>Allow mouse shortcuts</h2><span class="count">{{ reopenRequired ? 'reopen' : 'needed' }}</span></div>
+                      <p class="lede">Click and wheel shortcuts need Mac permissions for this copy of A1152 Performance. Open each list, turn the app on, then return here. If a switch is already on, turn it off and on, approve the Mac password, then reopen this app.</p>
+                      @if (permissions?.appPath) {
+                        <p class="note">Running from {{ permissions?.appPath }}</p>
+                      }
+                      <div class="actions">
+                        <button type="button" (click)="checkPermissions()">Check again</button>
+                      </div>
+                      <ol class="permission-steps">
+                        @for (step of permissionSteps; track step.id) {
+                          <li [class.done]="step.granted">
+                            <div>
+                              <strong>{{ step.title }}</strong>
+                              <p>{{ step.granted ? 'Granted.' : step.detail }}</p>
+                            </div>
+                            @if (!step.granted) {
+                              <button type="button" (click)="openPermission(step.id)" [disabled]="permissionBusy">Open {{ step.title }}</button>
+                            }
+                          </li>
+                        }
+                        <li [class.done]="!reopenRequired && permissions?.tapInstalled">
+                          <div>
+                            <strong>Reopen</strong>
+                            <p>{{ reopenRequired ? 'macOS applies these permissions after the app reopens.' : 'After both lists accept this copy, reopen the app if the shortcuts are still waiting.' }}</p>
+                          </div>
+                          @if (reopenRequired) {
+                            <button type="button" (click)="reopenForPermissions()">Reopen A1152 Performance</button>
+                          }
+                        </li>
+                      </ol>
+                      <p class="note">If A1152 Performance is missing from a list, use the matching Open button so macOS can add it.</p>
+                    </section>
+                  }
+                  <section class="panel mouse-panel">
+                    <div class="section-heading"><h2>A1152</h2><span class="count">{{ devicePollingHz ? devicePollingHz + ' Hz' : 'polling' }}</span></div>
+                    <a1152-mouse-view [profile]="p" [deviceHz]="devicePollingHz" (openPart)="openMousePart($event)"></a1152-mouse-view>
+                    <div class="shortcut-row">
+                      <button type="button" (click)="select('buttons')">Click key <strong>{{ keyLabel(p.right.clickModifier) }}</strong></button>
+                      <button type="button" (click)="select('wheel')">Wheel <strong>{{ keyLabel(p.right.scrollModifier) }} · {{ shortcutAction(p.right.scrollVertical) }}</strong></button>
+                      <button type="button" (click)="select('wheel')">Tilt <strong>{{ shortcutAction(p.right.scrollHorizontal) }}</strong></button>
+                      <button type="button" (click)="select('buttons')">Squeeze <strong>{{ shortcutAction(p.productivity.squeezeAction || 'system') }}</strong></button>
+                      <button type="button" (click)="select('buttons')">Middle <strong>{{ shortcutAction(p.productivity.middleAction) }}</strong></button>
+                      <button type="button" (click)="select('speed')">Polling <strong>{{ devicePollingHz ? devicePollingHz + ' Hz' : 'unknown' }}</strong></button>
+                    </div>
+                    <p class="note">The top shell is one click switch. Left and right clicks come from the capacitive sensors, the ball is the middle click, and both side pads are the squeeze. A lit part is the sensor you are using. Click a part or a shortcut to open that setting.</p>
+                  </section>
                   <div class="split">
                     <section class="panel">
                       <div class="section-heading"><h2>Manage profiles</h2><span class="count">{{ cfg.profiles.length }}/8</span></div>
@@ -98,7 +147,7 @@
                     <section class="panel">
                       <div class="section-heading"><h2>Connected devices</h2><span class="count">{{ devices.length }}</span></div>
                       @if (!devices.length) {
-                        <p class="empty">No mouse is reporting. The profile still drives Windows when you apply it.</p>
+                        <p class="empty">No mouse is reporting. The profile still drives {{ host }} when you apply it.</p>
                       } @else {
                         @for (device of devices; track device.id) {
                           <article class="device">
@@ -108,9 +157,9 @@
                         }
                       }
                       @if (!namedA1152) {
-                        <p class="note">No device reported the name A1152. Speed, cursor, and the click key still apply to the Windows pointer.</p>
+                        <p class="note">No device reported the name A1152. Speed, cursor, and the click key still apply to the {{ host }} pointer.</p>
                       }
-                      <p class="note">Windows speed is {{ system?.pointerSpeed ?? '–' }}, curve {{ system?.curve ?? '–' }}.</p>
+                      <p class="note">{{ mac ? 'Mac' : 'Windows' }} speed is {{ system?.pointerSpeed ?? '–' }}, curve {{ system?.curve ?? '–' }}.</p>
                       @if (drift) { <p class="warn">The live pointer does not match {{ p.name }} yet.</p> }
                       <div class="actions">
                         <button type="button" (click)="commit()">Apply {{ p.name }}</button>
@@ -218,7 +267,7 @@
                 @case ('speed') {
                   <div class="split settings-pair">
                     <section class="panel settings-panel">
-                      <div class="section-heading"><h2>Pointer movement</h2><span class="count">Windows</span></div>
+                      <div class="section-heading"><h2>Pointer movement</h2><span class="count">{{ mac ? 'Mac' : 'Windows' }}</span></div>
                       <label class="slider"><span>Pointer speed <output>{{ p.speed.pointerSpeed }}/20</output></span>
                         <input type="range" min="1" max="20" step="1" [value]="p.speed.pointerSpeed" (input)="range('speed', $event)">
                       </label>
@@ -288,7 +337,7 @@
                           </label>
                         }
                       </div>
-                      <h2 class="settings-label">Windows presets</h2>
+                      <h2 class="settings-label">{{ mac ? 'Mac' : 'Windows' }} presets</h2>
                       <div class="choices cursor-options">
                         @for (option of windowsPresets; track option.id) {
                           <label class="choice" [class.on]="p.cursor.scheme === option.id">
@@ -360,7 +409,7 @@
                       <section class="panel">
                         <div class="section-heading"><h2>Double-click</h2></div>
                         <div class="lab-pad" (pointerdown)="leftPad($event)">Click twice, the way you naturally double-click.</div>
-                        <p>{{ measuredDouble == null ? 'No pair yet.' : ('Gap ' + measuredDouble + ' ms. Windows would use ' + doubleSuggestion + ' ms.') }}</p>
+                        <p>{{ measuredDouble == null ? 'No pair yet.' : ('Gap ' + measuredDouble + ' ms. ' + (mac ? 'This Mac' : 'Windows') + ' would use ' + doubleSuggestion + ' ms.') }}</p>
                         <button type="button" class="primary" [disabled]="measuredDouble == null" (click)="useDouble()">Use this timing</button>
                       </section>
                     }
@@ -423,7 +472,7 @@
                               <span class="note">Trace again to compare.</span>
                             </div>
                           }
-                          <p class="note">{{ desktop ? 'Speed and acceleration apply to Windows and this profile immediately.' : 'Preview only. Use the desktop app to change pointer movement.' }} Saving a score never changes speed.</p>
+                          <p class="note">{{ desktop ? ('Speed and acceleration apply to ' + host + ' and this profile immediately.') : 'Preview only. Use the desktop app to change pointer movement.' }} Saving a score never changes speed.</p>
                         </section>
                       </div>
                     }

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
+
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
-import { AppState, GestureEvent, Settings, SystemMouse } from './models';
+import { AppState, GestureEvent, MouseLive, Settings, SystemMouse } from './models';
 
 export function isDesktop(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -8,8 +9,8 @@ export function isDesktop(): boolean {
 
 const preview: AppState = {
   desktop: false,
-  message: 'Preview. Open the desktop app to apply this to Windows.',
-  devices: [{ name: 'A1152', id: 'VID_0000 PID_1152', a1152: true }],
+  message: 'Preview. Open the desktop app to apply this to the pointer.',
+  devices: [{ name: 'A1152', id: 'VID_0000 PID_1152', a1152: true, pollingHz: 125 }],
   session: {
     clicks: 0, holds: 0, doubles: 0, chords: 0, drags: 0,
     modifierDown: false, lastKind: 'idle', lastDetail: 'Pick a click key and a wheel key.', hookError: '',
@@ -90,7 +91,7 @@ export async function commitSettings(settings: Settings): Promise<AppState> {
   if (!isDesktop()) {
     preview.settings = structuredClone(settings);
     preview.system = systemFrom(preview.settings);
-    preview.message = 'Preview only. Windows was not changed.';
+    preview.message = 'Preview only. Pointer settings were not changed.';
     return structuredClone(preview);
   }
   return invoke<AppState>('commit_settings', { settings });
@@ -104,4 +105,30 @@ export async function onPointer(handler: (event: GestureEvent) => void): Promise
 export async function windowCommand(name: 'window_close' | 'window_minimize' | 'window_toggle_maximize'): Promise<boolean> {
   if (!isDesktop()) return false;
   return Boolean(await invoke(name));
+}
+
+export async function guidePermission(step: 'accessibility' | 'inputMonitoring' | 'eventPosting' | 'check'): Promise<AppState> {
+  if (!isDesktop()) return structuredClone(preview);
+  return invoke<AppState>('guide_permission', { step });
+}
+
+export async function reopenApp(): Promise<void> {
+  if (!isDesktop()) return;
+  await invoke('reopen_app');
+}
+
+export async function liveMouse(): Promise<MouseLive> {
+  if (!isDesktop()) {
+    return { left: false, right: false, middle: false, squeeze: false, scroll: false, hid: false, measuredHz: 0 };
+  }
+  return invoke<MouseLive>('live_mouse');
+}
+
+export async function openCoffee(): Promise<void> {
+  const url = 'https://buymeacoffee.com/carlosx';
+  if (!isDesktop()) {
+    window.open(url, '_blank', 'noopener');
+    return;
+  }
+  await invoke('open_coffee');
 }
