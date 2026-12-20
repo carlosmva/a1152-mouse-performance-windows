@@ -32,10 +32,15 @@ static SYNTH: AtomicU32 = AtomicU32::new(0);
 static WHEEL_V: AtomicI32 = AtomicI32::new(0);
 static WHEEL_H: AtomicI32 = AtomicI32::new(0);
 static HID_MANAGER: AtomicUsize = AtomicUsize::new(0);
+static HID_RUNLOOP: AtomicUsize = AtomicUsize::new(0);
+static HID_REPORT: AtomicUsize = AtomicUsize::new(0);
 static HID_LEFT: AtomicBool = AtomicBool::new(false);
 static HID_RIGHT: AtomicBool = AtomicBool::new(false);
 static HID_MIDDLE: AtomicBool = AtomicBool::new(false);
 static LIVE_SQUEEZE: AtomicBool = AtomicBool::new(false);
+static RAW_BUTTONS: AtomicBool = AtomicBool::new(false);
+static SAVED_BUTTONS: [AtomicI32; 4] = [AtomicI32::new(1), AtomicI32::new(1), AtomicI32::new(0), AtomicI32::new(0)];
+const IDENTITY_BUTTONS: [i32; 4] = [1, 2, 3, 4];
 static LIVE_SCROLL_UNTIL: AtomicU32 = AtomicU32::new(0);
 static REPORTS: AtomicU32 = AtomicU32::new(0);
 static REPORT_WINDOW: AtomicU32 = AtomicU32::new(0);
@@ -472,6 +477,7 @@ fn hook_thread(ready: mpsc::Sender<CFRunLoop>, outbound: mpsc::Sender<Outbound>)
         global.session.last_detail = "The pointer tap did not install.".into();
     }
     install_timer(&current);
+    hold_raw_buttons();
     install_squeeze_hid(&current);
     while RUNNING.load(Ordering::Acquire) {
         CFRunLoop::run_in_mode(unsafe { core_foundation::runloop::kCFRunLoopDefaultMode }, Duration::from_millis(250), false);
@@ -481,6 +487,7 @@ fn hook_thread(ready: mpsc::Sender<CFRunLoop>, outbound: mpsc::Sender<Outbound>)
         if HID_MANAGER.load(Ordering::Acquire) == 0 && permissions_ready() {
             install_squeeze_hid(&current);
         }
+        keep_raw_buttons();
         tick();
     }
     ENABLED.store(false, Ordering::Release);
@@ -568,7 +575,13 @@ fn tap_callback(kind: CGEventType, event: &CGEvent) -> CallbackResult {
     let location = event.location();
     let x = location.x as i32;
     let y = location.y as i32;
-    let button = event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER) as i32;
+    let mut button = event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER) as i32;
+    let mut kind = kind;
+    if RAW_BUTTONS.load(Ordering::Acquire) {
+        if let Some(dropped) = remap_raw_button(&mut kind, &mut button, event, x, y) {
+            return dropped;
+        }
+    }
     if CLICK.load(Ordering::Acquire)
         && matches!(kind, CGEventType::LeftMouseDown | CGEventType::LeftMouseUp)
         && intercept_click(kind)
@@ -1592,16 +1605,67 @@ extern "C" fn mouse_hid_callback(_: *mut c_void, _: i32, _: *mut c_void, value: 
             return;
         }
         let down = IOHIDValueGetIntegerValue(value) != 0;
-        match usage {
-            1 => HID_LEFT.store(down, Ordering::Release),
-            2 => HID_RIGHT.store(down, Ordering::Release),
-            3 => HID_MIDDLE.store(down, Ordering::Release),
-            4 => {
-                LIVE_SQUEEZE.store(down, Ordering::Release);
+        apply_hid_button(usage, down);
+    }
+}
+
+fn apply_hid_button(usage: u32, down: bool) {
+    match usage {
+        1 => HID_LEFT.store(down, Ordering::Release),
+        2 => HID_RIGHT.store(down, Ordering::Release),
+        3 => HID_MIDDLE.store(down, Ordering::Release),
+        4 => {
+            let was = LIVE_SQUEEZE.swap(down, Ordering::AcqRel);
+            if was != down {
                 on_hid_squeeze(down);
             }
-            _ => {}
         }
+        _ => {}
+    }
+}
+
+fn apply_hid_report(report: &[u8]) {
+    let buttons = if report.len() > 6 { report[1] } else { report[0] };
+    apply_hid_button(1, buttons & 0x01 != 0);
+    apply_hid_button(2, buttons & 0x02 != 0);
+    apply_hid_button(3, buttons & 0x04 != 0);
+    apply_hid_button(4, buttons & 0x08 != 0);
+}
+
+fn hid_report_buffer() -> *mut u8 {
+    let existing = HID_REPORT.load(Ordering::Acquire);
+    if existing != 0 {
+        return existing as *mut u8;
+    }
+    let leaked = Box::into_raw(Box::new([0u8; 32])) as *mut u8;
+    match HID_REPORT.compare_exchange(0, leaked as usize, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => leaked,
+        Err(winner) => {
+            unsafe { drop(Box::from_raw(leaked as *mut [u8; 32])) };
+            winner as *mut u8
+        }
+    }
+}
+
+extern "C" fn mouse_report_callback(_: *mut c_void, _: i32, _: *mut c_void, _: u32, _: u32, report: *mut u8, length: isize) {
+    if report.is_null() || length <= 0 {
+        return;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(report, length as usize) };
+    apply_hid_report(bytes);
+}
+
+extern "C" fn mouse_matched(_: *mut c_void, _: i32, _: *mut c_void, device: *mut c_void) {
+    if !a1152_device(device) {
+        return;
+    }
+    let run_loop = HID_RUNLOOP.load(Ordering::Acquire);
+    if run_loop == 0 {
+        return;
+    }
+    unsafe {
+        IOHIDDeviceRegisterInputReportCallback(device, hid_report_buffer(), 32, mouse_report_callback, std::ptr::null_mut());
+        IOHIDDeviceScheduleWithRunLoop(device, run_loop as core_foundation::runloop::CFRunLoopRef, kCFRunLoopCommonModes);
     }
 }
 
@@ -1614,7 +1678,9 @@ fn install_squeeze_hid(run_loop: &CFRunLoop) {
         if manager.is_null() {
             return;
         }
+        HID_RUNLOOP.store(run_loop.as_concrete_TypeRef() as usize, Ordering::Release);
         IOHIDManagerSetDeviceMatching(manager, std::ptr::null());
+        IOHIDManagerRegisterDeviceMatchingCallback(manager, mouse_matched, std::ptr::null_mut());
         IOHIDManagerRegisterInputValueCallback(manager, mouse_hid_callback, std::ptr::null_mut());
         IOHIDManagerScheduleWithRunLoop(manager, run_loop.as_concrete_TypeRef(), kCFRunLoopCommonModes);
         if IOHIDManagerOpen(manager, 0) != 0 {
@@ -1623,10 +1689,196 @@ fn install_squeeze_hid(run_loop: &CFRunLoop) {
             return;
         }
         HID_MANAGER.store(manager as usize, Ordering::Release);
+        attach_a1152_reports(manager);
     }
 }
 
+fn attach_a1152_reports(manager: *mut c_void) {
+    unsafe {
+        let devices = IOHIDManagerCopyDevices(manager);
+        if devices.is_null() {
+            return;
+        }
+        let count = CFSetGetCount(devices);
+        if count > 0 {
+            let mut list = vec![std::ptr::null(); count as usize];
+            CFSetGetValues(devices, list.as_mut_ptr());
+            for device in list {
+                mouse_matched(std::ptr::null_mut(), 0, std::ptr::null_mut(), device as *mut c_void);
+            }
+        }
+        CFRelease(devices);
+    }
+}
+
+fn button_map_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::PathBuf::from(home).join("Library/Application Support/com.northeasternsoftware.a1152/a1152-button-map"))
+}
+
+fn read_button_map() -> Option<[i32; 4]> {
+    let mut found = None;
+    for_each_apple_mouse(|service| {
+        if found.is_some() {
+            return;
+        }
+        let mut map = [0; 4];
+        for (index, key) in ["Button1", "Button2", "Button3", "Button4"].iter().enumerate() {
+            map[index] = mouse_property(service, key).unwrap_or(if index == 0 { 1 } else { 0 });
+        }
+        found = Some(map);
+    });
+    found
+}
+
+fn write_button_map(map: [i32; 4]) {
+    for_each_apple_mouse(|service| {
+        for (index, key) in ["Button1", "Button2", "Button3", "Button4"].iter().enumerate() {
+            set_mouse_property(service, key, map[index]);
+        }
+    });
+}
+
+fn save_button_map(map: [i32; 4]) {
+    let Some(path) = button_map_path() else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let text = format!("{} {} {} {}\n", map[0], map[1], map[2], map[3]);
+    let _ = std::fs::write(path, text);
+}
+
+fn load_button_map() -> Option<[i32; 4]> {
+    let text = std::fs::read_to_string(button_map_path()?).ok()?;
+    let mut map = [0; 4];
+    for (index, part) in text.split_whitespace().enumerate() {
+        if index >= 4 {
+            break;
+        }
+        map[index] = part.parse().ok()?;
+    }
+    Some(map)
+}
+
+fn clear_button_map() {
+    if let Some(path) = button_map_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn hold_raw_buttons() {
+    if RAW_BUTTONS.load(Ordering::Acquire) {
+        return;
+    }
+    if let Some(saved) = load_button_map() {
+        if read_button_map() == Some(IDENTITY_BUTTONS) {
+            write_button_map(saved);
+        }
+        clear_button_map();
+    }
+    let Some(saved) = read_button_map() else { return };
+    for (index, value) in saved.iter().enumerate() {
+        SAVED_BUTTONS[index].store(*value, Ordering::Release);
+    }
+    save_button_map(saved);
+    write_button_map(IDENTITY_BUTTONS);
+    RAW_BUTTONS.store(true, Ordering::Release);
+}
+
+fn keep_raw_buttons() {
+    if !RAW_BUTTONS.load(Ordering::Acquire) {
+        hold_raw_buttons();
+        return;
+    }
+    let Some(current) = read_button_map() else { return };
+    if current == IDENTITY_BUTTONS {
+        return;
+    }
+    for (index, value) in current.iter().enumerate() {
+        SAVED_BUTTONS[index].store(*value, Ordering::Release);
+    }
+    save_button_map(current);
+    write_button_map(IDENTITY_BUTTONS);
+}
+
+fn release_raw_buttons() {
+    if !RAW_BUTTONS.swap(false, Ordering::AcqRel) {
+        if let Some(saved) = load_button_map() {
+            write_button_map(saved);
+            clear_button_map();
+        }
+        return;
+    }
+    let saved = [
+        SAVED_BUTTONS[0].load(Ordering::Acquire),
+        SAVED_BUTTONS[1].load(Ordering::Acquire),
+        SAVED_BUTTONS[2].load(Ordering::Acquire),
+        SAVED_BUTTONS[3].load(Ordering::Acquire),
+    ];
+    write_button_map(saved);
+    clear_button_map();
+}
+
+fn raw_button_index(kind: CGEventType, button: i32) -> Option<usize> {
+    match kind {
+        CGEventType::LeftMouseDown | CGEventType::LeftMouseUp | CGEventType::LeftMouseDragged => Some(0),
+        CGEventType::RightMouseDown | CGEventType::RightMouseUp | CGEventType::RightMouseDragged => Some(1),
+        CGEventType::OtherMouseDown | CGEventType::OtherMouseUp | CGEventType::OtherMouseDragged if button == 2 => Some(2),
+        CGEventType::OtherMouseDown | CGEventType::OtherMouseUp | CGEventType::OtherMouseDragged if button >= 3 => Some(3),
+        _ => None,
+    }
+}
+
+fn mapped_button_event(kind: CGEventType, mapping: i32) -> Option<(CGEventType, i32)> {
+    let phase = match kind {
+        CGEventType::LeftMouseDown | CGEventType::RightMouseDown | CGEventType::OtherMouseDown => 0,
+        CGEventType::LeftMouseUp | CGEventType::RightMouseUp | CGEventType::OtherMouseUp => 1,
+        CGEventType::LeftMouseDragged | CGEventType::RightMouseDragged | CGEventType::OtherMouseDragged => 2,
+        _ => return None,
+    };
+    match mapping {
+        1 => Some((
+            [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp, CGEventType::LeftMouseDragged][phase],
+            0,
+        )),
+        2 => Some((
+            [CGEventType::RightMouseDown, CGEventType::RightMouseUp, CGEventType::RightMouseDragged][phase],
+            1,
+        )),
+        value if value >= 3 => Some((
+            [CGEventType::OtherMouseDown, CGEventType::OtherMouseUp, CGEventType::OtherMouseDragged][phase],
+            value - 1,
+        )),
+        _ => None,
+    }
+}
+
+fn remap_raw_button(kind: &mut CGEventType, button: &mut i32, event: &CGEvent, x: i32, y: i32) -> Option<CallbackResult> {
+    let index = raw_button_index(*kind, *button)?;
+    let mapping = SAVED_BUTTONS[index].load(Ordering::Acquire);
+    if mapping == index as i32 + 1 {
+        return None;
+    }
+    if mapping <= 0 {
+        if index >= 2 {
+            if let Some((_, flush)) = on_pointer(*kind, *button, x, y, 0, 0, now_ms()) {
+                if flush {
+                    flush_now();
+                }
+            }
+        }
+        return Some(CallbackResult::Drop);
+    }
+    let (mapped_kind, mapped_button) = mapped_button_event(*kind, mapping)?;
+    event.set_type(mapped_kind);
+    event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, mapped_button as i64);
+    *kind = mapped_kind;
+    *button = mapped_button;
+    None
+}
+
 fn stop_squeeze_hid() {
+    release_raw_buttons();
     let manager = HID_MANAGER.swap(0, Ordering::AcqRel);
     if manager == 0 {
         return;
@@ -1878,11 +2130,71 @@ unsafe extern "C" {
     fn IOHIDElementGetUsage(element: *mut c_void) -> u32;
     fn IOHIDElementGetDevice(element: *mut c_void) -> *mut c_void;
     fn IOHIDDeviceGetProperty(device: *const c_void, key: core_foundation::string::CFStringRef) -> core_foundation::base::CFTypeRef;
+    fn IOHIDManagerCopyDevices(manager: *mut c_void) -> *const c_void;
+    fn IOHIDManagerRegisterDeviceMatchingCallback(manager: *mut c_void, callback: extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void), context: *mut c_void);
+    fn IOHIDDeviceRegisterInputReportCallback(device: *mut c_void, report: *mut u8, report_length: isize, callback: extern "C" fn(*mut c_void, i32, *mut c_void, u32, u32, *mut u8, isize), context: *mut c_void);
+    fn IOHIDDeviceScheduleWithRunLoop(device: *mut c_void, run_loop: core_foundation::runloop::CFRunLoopRef, mode: core_foundation::string::CFStringRef);
+    fn IOServiceMatching(name: *const std::os::raw::c_char) -> *mut c_void;
+    fn IOServiceGetMatchingServices(main_port: u32, matching: *mut c_void, existing: *mut u32) -> i32;
+    fn IOIteratorNext(iterator: u32) -> u32;
+    fn IOObjectRelease(object: u32) -> i32;
+    fn IORegistryEntrySetCFProperty(entry: u32, key: core_foundation::string::CFStringRef, value: core_foundation::base::CFTypeRef) -> i32;
+    fn IORegistryEntryCreateCFProperty(
+        entry: u32,
+        key: core_foundation::string::CFStringRef,
+        allocator: *const c_void,
+        options: u32,
+    ) -> core_foundation::base::CFTypeRef;
+}
+
+fn for_each_apple_mouse(mut visit: impl FnMut(u32)) {
+    unsafe {
+        let matching = IOServiceMatching(c"AppleHIDMouse".as_ptr());
+        if matching.is_null() {
+            return;
+        }
+        let mut iterator = 0u32;
+        if IOServiceGetMatchingServices(0, matching, &mut iterator) != 0 {
+            return;
+        }
+        loop {
+            let service = IOIteratorNext(iterator);
+            if service == 0 {
+                break;
+            }
+            visit(service);
+            IOObjectRelease(service);
+        }
+        IOObjectRelease(iterator);
+    }
+}
+
+fn mouse_property(service: u32, key: &str) -> Option<i32> {
+    unsafe {
+        let key = core_foundation::string::CFString::new(key);
+        let value = IORegistryEntryCreateCFProperty(service, key.as_concrete_TypeRef(), std::ptr::null(), 0);
+        if value.is_null() {
+            return None;
+        }
+        core_foundation::base::CFType::wrap_under_create_rule(value)
+            .downcast::<core_foundation::number::CFNumber>()
+            .and_then(|number| number.to_i32())
+    }
+}
+
+fn set_mouse_property(service: u32, key: &str, value: i32) {
+    unsafe {
+        let key = core_foundation::string::CFString::new(key);
+        let number = core_foundation::number::CFNumber::from(value);
+        IORegistryEntrySetCFProperty(service, key.as_concrete_TypeRef(), number.as_CFTypeRef());
+    }
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFRelease(cf: *const c_void);
+    fn CFSetGetCount(set: *const c_void) -> isize;
+    fn CFSetGetValues(set: *const c_void, values: *mut *const c_void);
 }
 
 #[link(name = "AppKit", kind = "framework")]
@@ -1934,6 +2246,33 @@ unsafe extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_button_map_turns_a_right_click_back_into_the_primary_click() {
+        assert_eq!(raw_button_index(CGEventType::RightMouseDown, 1), Some(1));
+        let right = mapped_button_event(CGEventType::RightMouseDown, 1).expect("right maps to primary");
+        assert!(matches!(right.0, CGEventType::LeftMouseDown));
+        assert_eq!(right.1, 0);
+        let ball = mapped_button_event(CGEventType::OtherMouseUp, 3).expect("ball maps to button 3");
+        assert!(matches!(ball.0, CGEventType::OtherMouseUp));
+        assert_eq!(ball.1, 2);
+        assert!(mapped_button_event(CGEventType::OtherMouseDown, 0).is_none());
+    }
+
+    #[test]
+    fn hid_report_keeps_right_ball_and_squeeze_separate() {
+        apply_hid_report(&[0b0000_0010, 0, 0, 0, 0, 0]);
+        assert!(!HID_LEFT.load(Ordering::Acquire));
+        assert!(HID_RIGHT.load(Ordering::Acquire));
+        apply_hid_report(&[0b0000_1100, 0, 0, 0, 0, 0]);
+        assert!(HID_MIDDLE.load(Ordering::Acquire));
+        assert!(LIVE_SQUEEZE.load(Ordering::Acquire));
+        apply_hid_report(&[0, 5, 0, 0, 0, 0]);
+        assert!(!HID_LEFT.load(Ordering::Acquire));
+        assert!(!HID_RIGHT.load(Ordering::Acquire));
+        assert!(!HID_MIDDLE.load(Ordering::Acquire));
+        assert!(!LIVE_SQUEEZE.load(Ordering::Acquire));
+    }
 
     #[test]
     fn switch_chords_isolate_the_shortcut_and_restore_both_sides() {

@@ -171,6 +171,10 @@ fn scroll_from_lines(lines: u32) -> f64 {
 }
 
 fn read_cursor_size() -> u32 {
+    let step = crate::cursors::cursor_size_step();
+    if step != 0 {
+        return step;
+    }
     let size = pref_f64_app("com.apple.universalaccess", "mouseDriverCursorSize").unwrap_or(1.0);
     if size >= 1.85 {
         3

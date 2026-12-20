@@ -6,7 +6,7 @@
 
 1. Select **Code** in the sidebar. Hold **Alt** and left-click to right-click, or keep Alt held while dragging for a right drag.
 2. Hold **Ctrl** (Control on a Mac) and roll the ball up or down to switch tabs in browsers, File Pilot and other detected tabbed apps. Elsewhere, **Switch tabs** opens the Windows Alt+Tab switcher or the Mac Command+Tab switcher. Keep rolling to cycle, then release the key to choose. Tilt left or right for Back and Forward.
-3. Open **Cursor styles** to compare eight sets on light and dark backgrounds. Each set covers 14 cursor roles and supports 32, 48 and 64 px sizes. Choose **System** to restore the original icons. On a Mac the app applies pointer size; custom system-wide cursor artwork stays on Windows.
+3. Open **Cursor styles** to compare eight sets on light and dark backgrounds. Each set covers the pointer roles and supports 32, 48 and 64 px sizes. Choose **System** to restore the original icons. On a Mac the chosen set replaces the system pointer while the app is open, and quitting restores the original pointer.
 
 ![Office cursor sets: Mac, Porcelain, Ink, Cobalt, Jade, Brass, Garnet and Slate](docs/assets/office-cursors.png)
 

@@ -278,15 +278,7 @@ export class MouseViewComponent implements OnInit, OnDestroy {
   }
 
   private paint(): void {
-    const profile = this.profile();
     const accent = new THREE.Color(getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ffb000');
-    const configured: Record<Part, boolean> = {
-      left: (profile?.right.clickModifier || 'none') !== 'none',
-      right: (profile?.right.holdModifier || 'none') !== 'none' || (profile?.right.clickModifier || 'none') !== 'none',
-      ball: (profile?.right.scrollModifier || 'none') !== 'none',
-      middle: (profile?.productivity.middleAction || 'system') !== 'system',
-      squeeze: (profile?.productivity.squeezeAction || 'system') !== 'system',
-    };
     const active: Record<Part, boolean> = {
       left: this.live.left,
       right: this.live.right,
@@ -296,12 +288,11 @@ export class MouseViewComponent implements OnInit, OnDestroy {
     };
     this.parts.forEach((meshes, part) => {
       const on = active[part];
-      const mapped = configured[part];
       meshes.forEach((mesh) => {
         const material = mesh.material as THREE.MeshStandardMaterial;
-        material.emissive.copy(on || mapped ? accent : new THREE.Color(0x000000));
-        material.emissiveIntensity = on ? 0.95 : mapped ? 0.22 : 0;
-        if (material.transparent) material.opacity = on ? 0.58 : mapped ? 0.28 : 0;
+        material.emissive.copy(on ? accent : new THREE.Color(0x000000));
+        material.emissiveIntensity = on ? 0.95 : 0;
+        if (material.transparent) material.opacity = on ? 0.58 : 0;
       });
     });
     if (this.ball && this.live.scroll) this.ball.rotation.x += 0.08;
