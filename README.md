@@ -2,6 +2,10 @@
 
 **A1152 Performance** is a desktop utility for the wired Apple Mouse (A1152) on Windows and macOS. Assign a key for right-clicking, give the scroll ball different actions on each axis, and switch pointer settings with a profile.
 
+![Overview with the A1152 mouse, live sensors, and the Design profile](docs/assets/overview.webp)
+
+[Watch the product video](docs/assets/a1152-readme.mp4)
+
 ## Try the Code profile
 
 1. Select **Code** in the sidebar. Hold **Alt** and left-click to right-click, or keep Alt held while dragging for a right drag.
@@ -10,7 +14,17 @@
 
 ![Office cursor sets: Mac, Porcelain, Ink, Cobalt, Jade, Brass, Garnet and Slate](docs/assets/office-cursors.png)
 
-[View the Cursor styles screen with the 48 px Mac pointer and shadow enabled](docs/assets/cursor-styles.webp)
+![Cursor styles on a Mac, with the Porcelain set at 48 px and pointer shadow on](docs/assets/cursor-styles.webp)
+
+![Speed and sensor settings on a Mac](docs/assets/speed.webp)
+
+![Right-click shortcut, middle click, and side squeeze](docs/assets/buttons.webp)
+
+![Wheel shortcuts for tabs and volume](docs/assets/wheel.webp)
+
+![Calibration pad for click timing](docs/assets/calibration.webp)
+
+![App settings for frame, accent color, and brightness](docs/assets/settings.webp)
 
 ## Find a setting
 
