@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
   <key>NSAccessibilityUsageDescription</key>
-  <string>A1152 Performance remaps mouse clicks and the scroll ball. Accessibility lets it watch and send those events.</string>
+  <string>A1152 Performance remaps mouse clicks and the scroll ball. Turn it on in Device Control and Data Access, or Accessibility on earlier macOS, so it can send those events.</string>
   <key>NSInputMonitoringUsageDescription</key>
   <string>A1152 Performance watches the mouse and modifier keys so click and wheel shortcuts can run.</string>
 </dict>

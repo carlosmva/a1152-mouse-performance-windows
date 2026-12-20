@@ -17,7 +17,7 @@
         <div class="chrome-gap" data-tauri-drag-region></div>
         <div class="header-actions">
           <span class="auth-pill" [class.connected]="keysLive">
-            {{ keysLive ? 'KEYS LIVE' : 'KEYS OFF' }}
+            {{ needsPermissions ? 'NEEDS ACCESS' : (keysLive ? 'KEYS LIVE' : 'KEYS OFF') }}
           </span>
         </div>
       </header>
@@ -71,6 +71,38 @@
               @if (activeOf(cfg); as p) {
               @switch (section) {
                 @case ('overview') {
+                  @if (needsPermissions) {
+                    <section class="panel permission-guide">
+                      <div class="section-heading"><h2>Allow mouse shortcuts</h2><span class="count">{{ reopenRequired ? 'reopen' : 'needed' }}</span></div>
+                      <p class="lede">Click and wheel shortcuts need Mac permissions for A1152 Performance. Open each list, turn the app on, then return here. If a switch is already on, reopen the app.</p>
+                      <div class="actions">
+                        <button type="button" (click)="checkPermissions()">Check again</button>
+                      </div>
+                      <ol class="permission-steps">
+                        @for (step of permissionSteps; track step.id; let index = $index) {
+                          <li [class.done]="step.granted">
+                            <div>
+                              <strong>{{ index + 1 }}. {{ step.title }}</strong>
+                              <p>{{ step.granted ? 'Granted.' : step.detail }}</p>
+                            </div>
+                            @if (!step.granted) {
+                              <button type="button" (click)="openPermission(step.id)" [disabled]="permissionBusy">Open {{ step.title }}</button>
+                            }
+                          </li>
+                        }
+                        <li [class.done]="!reopenRequired && permissions?.tapInstalled">
+                          <div>
+                            <strong>{{ permissionSteps.length + 1 }}. Reopen</strong>
+                            <p>{{ reopenRequired ? 'macOS applies these permissions after the app reopens.' : 'After both lists show A1152 Performance on, reopen the app if the shortcuts are still waiting.' }}</p>
+                          </div>
+                          @if (reopenRequired) {
+                            <button type="button" (click)="reopenForPermissions()">Reopen A1152 Performance</button>
+                          }
+                        </li>
+                      </ol>
+                      <p class="note">If A1152 Performance is missing from a list, use the matching Open button so macOS can add it.</p>
+                    </section>
+                  }
                   <div class="split">
                     <section class="panel">
                       <div class="section-heading"><h2>Manage profiles</h2><span class="count">{{ cfg.profiles.length }}/8</span></div>

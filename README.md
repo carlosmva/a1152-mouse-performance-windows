@@ -30,7 +30,7 @@ Type a term such as `shadow`, `double-click` or `DPI` into **Find settings** and
 
 **Switch tabs** uses Ctrl+Tab or Ctrl+Shift+Tab for recognized apps and windows that expose tab controls to accessibility tools. Custom tab bars that cannot be detected may use Alt+Tab on Windows or Command+Tab on a Mac instead. The same behavior is available on either wheel axis.
 
-On a Mac, grant **Accessibility** and **Input Monitoring** for A1152 Performance in System Settings → Privacy & Security, then reopen the app. Those permissions are what let the click key and wheel shortcuts run.
+On a Mac, the Overview page walks through the permissions for A1152 Performance. On macOS 27.0 through 27.2 that control list is **Device Control and Data Access**. macOS 27.3 and later call it **System & App Protection Override**. Earlier macOS calls it **Accessibility**. The other list is **Input Monitoring**. Open each list from the guide, turn the app on, then reopen A1152 Performance. Those permissions are what let the click key and wheel shortcuts run.
 
 ## Tune pointer tracking
 

@@ -44,7 +44,9 @@ pub fn run() {
             window_toggle_maximize,
             window_close,
             load_state,
-            commit_settings
+            commit_settings,
+            guide_permission,
+            reopen_app
         ])
         .setup(|app| {
             let path = settings_path(app.handle())?;
@@ -230,6 +232,38 @@ async fn commit_settings(app: AppHandle, settings: Settings) -> Result<AppState,
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn guide_permission(app: AppHandle, step: String) -> Result<AppState, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        hook::guide_permission(&step)?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app, step);
+            return Err("Permissions are a Mac step.".into());
+        }
+        let core = app.state::<Core>();
+        Ok(snapshot(&core))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn reopen_app(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        hook::relaunch()?;
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("Reopen is a Mac step.".into())
+    }
 }
 
 #[tauri::command]

@@ -1,12 +1,12 @@
 import { Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
 import { ACCENTS, Accent, applyAccent, saveAccent } from './accent';
-import { commitSettings, isDesktop, loadState, onPointer, windowCommand } from './api';
+import { commitSettings, guidePermission, isDesktop, loadState, onPointer, reopenApp, windowCommand } from './api';
 import artwork from './cursor-art.json';
 import { guideRadius, measureTrace, recommend } from './tracking';
 import type { Point, TraceResult, TrackingSettings } from './tracking';
 import {
   AppState, Curve, DPI_STAGES, Device, FrameColor, LiftOff, MiddleAction, ModifierId, POLL_RATES, SqueezeAction,
-  GestureEvent, OfficeScheme, Profile, Scheme, ScrollAction, Session, Settings, Surface, SystemMouse, estimateCpi, nearestDpi,
+  GestureEvent, OfficeScheme, Permissions, Profile, Scheme, ScrollAction, Session, Settings, Surface, SystemMouse, estimateCpi, nearestDpi,
 } from './models';
 
 type Section = 'overview' | 'cursor' | 'speed' | 'buttons' | 'wheel' | 'calibrate' | 'appearance';
@@ -112,7 +112,7 @@ export class AppComponent implements OnInit, OnDestroy {
     overview: {
       group: 'Workspace', title: 'Overview',
       lede: 'Manage profiles, check connected devices and review recent activity.',
-      topics: 'profiles copy remove devices session activity log',
+      topics: 'profiles copy remove devices session activity log permissions accessibility input monitoring',
     },
     cursor: {
       group: 'Mouse', title: 'Cursor styles',
@@ -178,6 +178,8 @@ export class AppComponent implements OnInit, OnDestroy {
   private commitBusy = false;
   private commitQueued = false;
   private unlisten: (() => void) | null = null;
+  private permissionTimer = 0;
+  permissionBusy = false;
   private rightStarted = 0;
   private leftStarted = 0;
   private stroke: Point[] = [];
@@ -211,9 +213,54 @@ export class AppComponent implements OnInit, OnDestroy {
   get keysLive(): boolean {
     const right = this.profile?.right;
     if (!right) return false;
+    if (this.needsPermissions) return false;
     const wheel = (right.scrollModifier || 'none') !== 'none'
       && ((right.scrollVertical || 'none') !== 'none' || (right.scrollHorizontal || 'none') !== 'none');
     return (right.clickModifier || 'none') !== 'none' || wheel;
+  }
+
+  get permissions(): Permissions | null {
+    return this.session?.permissions ?? null;
+  }
+
+  get needsPermissions(): boolean {
+    const permissions = this.permissions;
+    return this.desktop && this.mac && !!permissions && !permissions.tapInstalled;
+  }
+
+  get permissionSteps(): { id: 'accessibility' | 'inputMonitoring' | 'eventPosting'; title: string; detail: string; granted: boolean }[] {
+    const permissions = this.permissions;
+    if (!permissions) return [];
+    const accessibilityPane = permissions.accessibilityPane || 'Accessibility';
+    const inputPane = permissions.inputPane || 'Input Monitoring';
+    const steps: { id: 'accessibility' | 'inputMonitoring' | 'eventPosting'; title: string; detail: string; granted: boolean }[] = [
+      {
+        id: 'accessibility',
+        title: accessibilityPane,
+        detail: `Turn on A1152 Performance in ${accessibilityPane} so the app can send the remapped click and keys. If the switch is already on, reopen the app.`,
+        granted: permissions.accessibility,
+      },
+      {
+        id: 'inputMonitoring',
+        title: inputPane,
+        detail: `Turn on A1152 Performance in ${inputPane} so the app can see the mouse and the key you hold. If the switch is already on, reopen the app.`,
+        granted: permissions.inputMonitoring,
+      },
+    ];
+    if (permissions.accessibility && !permissions.eventPosting) {
+      steps.push({
+        id: 'eventPosting',
+        title: accessibilityPane,
+        detail: `Keep A1152 Performance on in ${accessibilityPane} so remapped clicks and keys can be sent, then reopen the app.`,
+        granted: permissions.eventPosting,
+      });
+    }
+    return steps;
+  }
+
+  get reopenRequired(): boolean {
+    const permissions = this.permissions;
+    return !!permissions && permissions.accessibility && permissions.inputMonitoring && permissions.eventPosting && !permissions.tapInstalled;
   }
 
   keyLabel(id: ModifierId | undefined): string {
@@ -296,12 +343,60 @@ export class AppComponent implements OnInit, OnDestroy {
       this.status = error instanceof Error ? error.message : 'Could not read settings';
     }
     this.unlisten = await onPointer((event) => this.zone.run(() => this.onPointerEvent(event)));
+    this.watchPermissions();
   }
 
   ngOnDestroy(): void {
     this.unlisten?.();
     this.trackResize.disconnect();
     window.clearTimeout(this.commitTimer);
+    window.clearInterval(this.permissionTimer);
+  }
+
+  async openPermission(step: 'accessibility' | 'inputMonitoring' | 'eventPosting'): Promise<void> {
+    if (!this.desktop || this.permissionBusy) return;
+    this.permissionBusy = true;
+    try {
+      const state = await guidePermission(step);
+      this.zone.run(() => this.applyState(state, true));
+    } catch (error) {
+      this.zone.run(() => {
+        this.status = error instanceof Error ? error.message : 'Could not open the permission settings';
+      });
+    } finally {
+      this.permissionBusy = false;
+    }
+  }
+
+  async checkPermissions(): Promise<void> {
+    if (!this.desktop) return;
+    try {
+      const state = await guidePermission('check');
+      this.zone.run(() => this.applyState(state, true));
+    } catch (error) {
+      this.zone.run(() => {
+        this.status = error instanceof Error ? error.message : 'Could not check permissions';
+      });
+    }
+  }
+
+  async reopenForPermissions(): Promise<void> {
+    if (!this.desktop) return;
+    try {
+      await reopenApp();
+    } catch (error) {
+      this.zone.run(() => {
+        this.status = error instanceof Error ? error.message : 'Quit A1152 Performance and open it again.';
+      });
+    }
+  }
+
+  private watchPermissions(): void {
+    if (!this.desktop || !this.mac) return;
+    this.permissionTimer = window.setInterval(() => {
+      if (!this.needsPermissions) return;
+      void this.checkPermissions();
+    }, 1500);
   }
 
   async closeWindow(): Promise<void> { await windowCommand('window_close'); }
@@ -727,6 +822,9 @@ export class AppComponent implements OnInit, OnDestroy {
     this.session = state.session;
     this.devices = state.devices;
     this.status = state.message;
+    if (this.needsPermissions && this.session && !this.session.hookError) {
+      this.session = { ...this.session, hookError: 'Follow the permission steps to turn on the click key and wheel shortcuts.' };
+    }
     const accent = ACCENTS.find((item) => item.id === state.settings.accent)?.id ?? 'amber';
     saveAccent(accent);
     applyAccent(accent);

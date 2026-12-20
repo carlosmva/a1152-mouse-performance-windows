@@ -105,3 +105,13 @@ export async function windowCommand(name: 'window_close' | 'window_minimize' | '
   if (!isDesktop()) return false;
   return Boolean(await invoke(name));
 }
+
+export async function guidePermission(step: 'accessibility' | 'inputMonitoring' | 'eventPosting' | 'check'): Promise<AppState> {
+  if (!isDesktop()) return structuredClone(preview);
+  return invoke<AppState>('guide_permission', { step });
+}
+
+export async function reopenApp(): Promise<void> {
+  if (!isDesktop()) return;
+  await invoke('reopen_app');
+}

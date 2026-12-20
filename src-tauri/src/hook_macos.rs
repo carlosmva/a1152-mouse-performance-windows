@@ -40,6 +40,17 @@ static START: OnceLock<Instant> = OnceLock::new();
 static OUTBOUND: Mutex<Option<mpsc::Sender<Outbound>>> = Mutex::new(None);
 static TAP_PORT: AtomicUsize = AtomicUsize::new(0);
 
+#[derive(Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Permissions {
+    pub accessibility: bool,
+    pub input_monitoring: bool,
+    pub event_posting: bool,
+    pub tap_installed: bool,
+    pub accessibility_pane: String,
+    pub input_pane: String,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -52,6 +63,7 @@ pub struct Session {
     pub last_kind: String,
     pub last_detail: String,
     pub hook_error: String,
+    pub permissions: Permissions,
 }
 
 impl Default for Session {
@@ -66,6 +78,7 @@ impl Default for Session {
             last_kind: "idle".into(),
             last_detail: "Modifier is disarmed.".into(),
             hook_error: String::new(),
+            permissions: Permissions::default(),
         }
     }
 }
@@ -226,6 +239,14 @@ impl Global {
                 last_kind: String::new(),
                 last_detail: String::new(),
                 hook_error: String::new(),
+                permissions: Permissions {
+                    accessibility: false,
+                    input_monitoring: false,
+                    event_posting: false,
+                    tap_installed: false,
+                    accessibility_pane: String::new(),
+                    input_pane: String::new(),
+                },
             },
             outbox: Vec::new(),
             queued: Vec::new(),
@@ -265,7 +286,6 @@ impl Hook {
     pub fn start(app: AppHandle) -> Self {
         START.get_or_init(Instant::now);
         RUNNING.store(true, Ordering::Release);
-        request_permissions();
         let (ready_tx, ready_rx) = mpsc::channel();
         let (outbound_tx, outbound_rx) = mpsc::channel();
         *OUTBOUND.lock().unwrap_or_else(|error| error.into_inner()) = Some(outbound_tx.clone());
@@ -299,7 +319,12 @@ impl Hook {
     }
 
     pub fn session(&self) -> Session {
-        lock().session.clone()
+        let mut session = lock().session.clone();
+        session.permissions = read_permissions();
+        if !session.permissions.tap_installed {
+            session.hook_error = permission_message();
+        }
+        session
     }
 
     pub fn stop(&self) {
@@ -348,48 +373,18 @@ fn hook_thread(ready: mpsc::Sender<CFRunLoop>, outbound: mpsc::Sender<Outbound>)
     let current = CFRunLoop::get_current();
     let _ = ready.send(current.clone());
     PHYS.store(read_physical(), Ordering::Release);
-    let tap = CGEventTap::new(
-        CGEventTapLocation::Session,
-        CGEventTapPlacement::HeadInsertEventTap,
-        CGEventTapOptions::Default,
-        vec![
-            CGEventType::LeftMouseDown,
-            CGEventType::LeftMouseUp,
-            CGEventType::RightMouseDown,
-            CGEventType::RightMouseUp,
-            CGEventType::OtherMouseDown,
-            CGEventType::OtherMouseUp,
-            CGEventType::MouseMoved,
-            CGEventType::LeftMouseDragged,
-            CGEventType::RightMouseDragged,
-            CGEventType::OtherMouseDragged,
-            CGEventType::ScrollWheel,
-            CGEventType::FlagsChanged,
-            CGEventType::KeyDown,
-            CGEventType::KeyUp,
-        ],
-        |_proxy, kind, event| tap_callback(kind, event),
-    );
-    match &tap {
-        Ok(tap) => {
-            unsafe {
-                if let Ok(source) = tap.mach_port().create_runloop_source(0) {
-                    current.add_source(&source, kCFRunLoopCommonModes);
-                }
-            }
-            tap.enable();
-            TAP_PORT.store(tap.mach_port().as_concrete_TypeRef() as usize, Ordering::Release);
-            lock().session.hook_error.clear();
-        }
-        Err(()) => {
-            let mut global = lock();
-            global.session.hook_error = permission_message();
-            global.session.last_detail = "The pointer tap did not install.".into();
-        }
+    let mut tap = install_tap(&current);
+    if tap.is_err() {
+        let mut global = lock();
+        global.session.hook_error = permission_message();
+        global.session.last_detail = "The pointer tap did not install.".into();
     }
     install_timer(&current);
     while RUNNING.load(Ordering::Acquire) {
         CFRunLoop::run_in_mode(unsafe { core_foundation::runloop::kCFRunLoopDefaultMode }, Duration::from_millis(250), false);
+        if TAP_PORT.load(Ordering::Acquire) == 0 && permissions_ready() {
+            tap = install_tap(&current);
+        }
         tick();
     }
     ENABLED.store(false, Ordering::Release);
@@ -1370,32 +1365,166 @@ fn due(now: u32, at: u32) -> bool {
     now.wrapping_sub(at) < 0x8000_0000
 }
 
-fn request_permissions() {
+fn install_tap(current: &CFRunLoop) -> Result<CGEventTap<'static>, ()> {
+    let tap = CGEventTap::new(
+        CGEventTapLocation::Session,
+        CGEventTapPlacement::HeadInsertEventTap,
+        CGEventTapOptions::Default,
+        vec![
+            CGEventType::LeftMouseDown,
+            CGEventType::LeftMouseUp,
+            CGEventType::RightMouseDown,
+            CGEventType::RightMouseUp,
+            CGEventType::OtherMouseDown,
+            CGEventType::OtherMouseUp,
+            CGEventType::MouseMoved,
+            CGEventType::LeftMouseDragged,
+            CGEventType::RightMouseDragged,
+            CGEventType::OtherMouseDragged,
+            CGEventType::ScrollWheel,
+            CGEventType::FlagsChanged,
+            CGEventType::KeyDown,
+            CGEventType::KeyUp,
+        ],
+        |_proxy, kind, event| tap_callback(kind, event),
+    )?;
     unsafe {
-        let _ = CGRequestListenEventAccess();
-        let _ = CGRequestPostEventAccess();
-        let _ = AXIsProcessTrusted();
+        if let Ok(source) = tap.mach_port().create_runloop_source(0) {
+            current.add_source(&source, kCFRunLoopCommonModes);
+        }
+    }
+    tap.enable();
+    TAP_PORT.store(tap.mach_port().as_concrete_TypeRef() as usize, Ordering::Release);
+    let mut global = lock();
+    global.session.hook_error.clear();
+    if global.session.last_detail == "The pointer tap did not install." {
+        global.session.last_detail = "Modifier is disarmed.".into();
+    }
+    Ok(tap)
+}
+
+fn read_permissions() -> Permissions {
+    unsafe {
+        Permissions {
+            accessibility: AXIsProcessTrusted(),
+            input_monitoring: CGPreflightListenEventAccess(),
+            event_posting: CGPreflightPostEventAccess(),
+            tap_installed: TAP_PORT.load(Ordering::Acquire) != 0,
+            accessibility_pane: accessibility_pane_name().into(),
+            input_pane: "Input Monitoring".into(),
+        }
+    }
+}
+
+fn accessibility_pane_name() -> &'static str {
+    static NAME: OnceLock<&'static str> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let version = std::process::Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .unwrap_or_default();
+        let mut parts = version.trim().split('.');
+        let major = parts.next().and_then(|part| part.parse::<u32>().ok()).unwrap_or(0);
+        let minor = parts.next().and_then(|part| part.parse::<u32>().ok()).unwrap_or(0);
+        if major > 27 || (major == 27 && minor >= 3) {
+            "System & App Protection Override"
+        } else if major >= 27 {
+            "Device Control and Data Access"
+        } else {
+            "Accessibility"
+        }
+    })
+}
+
+fn permissions_ready() -> bool {
+    let permissions = read_permissions();
+    permissions.accessibility && permissions.input_monitoring && permissions.event_posting
+}
+
+pub fn guide_permission(step: &str) -> Result<(), String> {
+    match step {
+        "accessibility" => {
+            prompt_accessibility();
+            open_privacy_pane("Privacy_Accessibility")
+        }
+        "inputMonitoring" => {
+            unsafe {
+                let _ = CGRequestListenEventAccess();
+            }
+            open_privacy_pane("Privacy_ListenEvent")
+        }
+        "eventPosting" => {
+            unsafe {
+                let _ = CGRequestPostEventAccess();
+            }
+            open_privacy_pane("Privacy_Accessibility")
+        }
+        "check" => Ok(()),
+        other => Err(format!("Unknown permission step: {other}")),
+    }
+}
+
+pub fn relaunch() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let bundle = exe
+        .ancestors()
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("app"))
+        .ok_or_else(|| "Quit A1152 Performance and open it again.".to_string())?;
+    std::process::Command::new("open")
+        .arg("-n")
+        .arg(bundle)
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+fn prompt_accessibility() {
+    use core_foundation::base::TCFType;
+    use core_foundation::boolean::CFBoolean;
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::string::CFString;
+    let key = CFString::new("AXTrustedCheckOptionPrompt");
+    let value = CFBoolean::true_value();
+    let options = CFDictionary::from_CFType_pairs(&[(key.as_CFType(), value.as_CFType())]);
+    unsafe {
+        let _ = AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef() as *const _);
+    }
+}
+
+fn open_privacy_pane(anchor: &str) -> Result<(), String> {
+    let modern = format!("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?{anchor}");
+    let legacy = format!("x-apple.systempreferences:com.apple.preference.security?{anchor}");
+    let opened = std::process::Command::new("open").arg(&modern).status().map_err(|error| error.to_string())?;
+    if opened.success() {
+        return Ok(());
+    }
+    let fallback = std::process::Command::new("open").arg(&legacy).status().map_err(|error| error.to_string())?;
+    if fallback.success() {
+        Ok(())
+    } else {
+        Err("Open System Settings → Privacy & Security and turn on A1152 Performance.".into())
     }
 }
 
 fn permission_message() -> String {
+    let permissions = read_permissions();
     let mut missing = Vec::new();
-    unsafe {
-        if !AXIsProcessTrusted() {
-            missing.push("Accessibility");
-        }
-        if !CGPreflightListenEventAccess() {
-            missing.push("Input Monitoring");
-        }
-        if !CGPreflightPostEventAccess() {
-            missing.push("Accessibility (event posting)");
-        }
+    if !permissions.accessibility {
+        missing.push(permissions.accessibility_pane.as_str());
+    }
+    if !permissions.input_monitoring {
+        missing.push("Input Monitoring");
+    }
+    if !permissions.event_posting {
+        missing.push("event posting");
     }
     if missing.is_empty() {
-        "The pointer tap did not install. Reopen A1152 Performance after granting Accessibility and Input Monitoring.".into()
+        "The pointer tap did not install. Reopen A1152 Performance after turning the permissions on.".into()
     } else {
         format!(
-            "Grant Accessibility and Input Monitoring for A1152 Performance in System Settings → Privacy & Security, then reopen the app. Missing: {}.",
+            "Follow the permission steps above, then reopen the app. Missing: {}.",
             missing.join(", ")
         )
     }
@@ -1414,6 +1543,7 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> bool;
 }
 
 #[cfg(test)]

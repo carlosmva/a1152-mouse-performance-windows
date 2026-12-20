@@ -110,6 +110,15 @@ export interface SystemMouse {
   cursorSize: number;
 }
 
+export interface Permissions {
+  accessibility: boolean;
+  inputMonitoring: boolean;
+  eventPosting: boolean;
+  tapInstalled: boolean;
+  accessibilityPane: string;
+  inputPane: string;
+}
+
 export interface Session {
   clicks: number;
   holds: number;
@@ -120,6 +129,7 @@ export interface Session {
   lastKind: string;
   lastDetail: string;
   hookError: string;
+  permissions?: Permissions;
 }
 
 export interface Device {
