@@ -237,13 +237,13 @@ export class AppComponent implements OnInit, OnDestroy {
       {
         id: 'accessibility',
         title: accessibilityPane,
-        detail: `Turn on A1152 Performance in ${accessibilityPane} so the app can send the remapped click and keys. If the switch is already on, reopen the app.`,
+        detail: `Turn on A1152 Performance in ${accessibilityPane} so the app can send the remapped click and keys. If the switch is already on, turn it off and on, then reopen this copy.`,
         granted: permissions.accessibility,
       },
       {
         id: 'inputMonitoring',
         title: inputPane,
-        detail: `Turn on A1152 Performance in ${inputPane} so the app can see the mouse and the key you hold. If the switch is already on, reopen the app.`,
+        detail: `Turn on A1152 Performance in ${inputPane} so the app can see the mouse and the key you hold. If the switch is already on, turn it off and on, then reopen this copy.`,
         granted: permissions.inputMonitoring,
       },
     ];

@@ -117,6 +117,7 @@ export interface Permissions {
   tapInstalled: boolean;
   accessibilityPane: string;
   inputPane: string;
+  appPath: string;
 }
 
 export interface Session {

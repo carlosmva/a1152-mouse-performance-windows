@@ -30,7 +30,7 @@ Type a term such as `shadow`, `double-click` or `DPI` into **Find settings** and
 
 **Switch tabs** uses Ctrl+Tab or Ctrl+Shift+Tab for recognized apps and windows that expose tab controls to accessibility tools. Custom tab bars that cannot be detected may use Alt+Tab on Windows or Command+Tab on a Mac instead. The same behavior is available on either wheel axis.
 
-On a Mac, the Overview page walks through the permissions for A1152 Performance. On macOS 27.0 through 27.2 that control list is **Device Control and Data Access**. macOS 27.3 and later call it **System & App Protection Override**. Earlier macOS calls it **Accessibility**. The other list is **Input Monitoring**. Open each list from the guide, turn the app on, then reopen A1152 Performance. Those permissions are what let the click key and wheel shortcuts run.
+On a Mac, the Overview page walks through the permissions for A1152 Performance. On macOS 27.0 through 27.2 that control list is **Device Control and Data Access**. macOS 27.3 and later call it **System & App Protection Override**. Earlier macOS calls it **Accessibility**. The other list is **Input Monitoring**. Open each list from the guide, turn the app on, then reopen A1152 Performance. If a switch is already on and the guide stays up, turn that switch off and on, approve the password, and reopen the same copy of the app. Those permissions are what let the click key and wheel shortcuts run. Sign the Mac app with a Developer ID before distributing it. An unsigned or ad-hoc build can show the switch on while macOS still blocks that copy.
 
 ## Tune pointer tracking
 
@@ -50,7 +50,7 @@ npm --prefix frontend ci
 npm start
 ```
 
-For a browser preview that **does not change pointer settings**, run `npm run ui` and open `http://127.0.0.1:4315`. To build the Windows installer, run `npm run build` and look in `src-tauri/target/release/bundle/nsis/`. On a Mac, `npm run build` writes `src-tauri/target/release/bundle/macos/A1152 Performance.app`.
+For a browser preview that **does not change pointer settings**, run `npm run ui` and open `http://127.0.0.1:4315`. To build the Windows installer, run `npm run build` and look in `src-tauri/target/release/bundle/nsis/`. On a Mac, `npm run build` writes `src-tauri/target/release/bundle/macos/A1152 Performance.app` and `src-tauri/target/release/bundle/dmg/`.
 
 ## Development checks
 

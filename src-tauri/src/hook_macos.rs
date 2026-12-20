@@ -49,6 +49,7 @@ pub struct Permissions {
     pub tap_installed: bool,
     pub accessibility_pane: String,
     pub input_pane: String,
+    pub app_path: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -246,6 +247,7 @@ impl Global {
                     tap_installed: false,
                     accessibility_pane: String::new(),
                     input_pane: String::new(),
+                    app_path: String::new(),
                 },
             },
             outbox: Vec::new(),
@@ -1412,8 +1414,18 @@ fn read_permissions() -> Permissions {
             tap_installed: TAP_PORT.load(Ordering::Acquire) != 0,
             accessibility_pane: accessibility_pane_name().into(),
             input_pane: "Input Monitoring".into(),
+            app_path: running_app_path(),
         }
     }
+}
+
+fn running_app_path() -> String {
+    let Ok(exe) = std::env::current_exe() else { return String::new() };
+    exe.ancestors()
+        .find(|path| path.extension().and_then(|ext| ext.to_str()) == Some("app"))
+        .unwrap_or(exe.as_path())
+        .display()
+        .to_string()
 }
 
 fn accessibility_pane_name() -> &'static str {
@@ -1524,7 +1536,7 @@ fn permission_message() -> String {
         "The pointer tap did not install. Reopen A1152 Performance after turning the permissions on.".into()
     } else {
         format!(
-            "Follow the permission steps above, then reopen the app. Missing: {}.",
+            "This copy is still blocked. If a switch is already on, turn it off and on, then reopen the app. Missing: {}.",
             missing.join(", ")
         )
     }

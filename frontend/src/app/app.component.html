@@ -74,15 +74,18 @@
                   @if (needsPermissions) {
                     <section class="panel permission-guide">
                       <div class="section-heading"><h2>Allow mouse shortcuts</h2><span class="count">{{ reopenRequired ? 'reopen' : 'needed' }}</span></div>
-                      <p class="lede">Click and wheel shortcuts need Mac permissions for A1152 Performance. Open each list, turn the app on, then return here. If a switch is already on, reopen the app.</p>
+                      <p class="lede">Click and wheel shortcuts need Mac permissions for this copy of A1152 Performance. Open each list, turn the app on, then return here. If a switch is already on, turn it off and on, approve the Mac password, then reopen this app.</p>
+                      @if (permissions?.appPath) {
+                        <p class="note">Running from {{ permissions?.appPath }}</p>
+                      }
                       <div class="actions">
                         <button type="button" (click)="checkPermissions()">Check again</button>
                       </div>
                       <ol class="permission-steps">
-                        @for (step of permissionSteps; track step.id; let index = $index) {
+                        @for (step of permissionSteps; track step.id) {
                           <li [class.done]="step.granted">
                             <div>
-                              <strong>{{ index + 1 }}. {{ step.title }}</strong>
+                              <strong>{{ step.title }}</strong>
                               <p>{{ step.granted ? 'Granted.' : step.detail }}</p>
                             </div>
                             @if (!step.granted) {
@@ -92,8 +95,8 @@
                         }
                         <li [class.done]="!reopenRequired && permissions?.tapInstalled">
                           <div>
-                            <strong>{{ permissionSteps.length + 1 }}. Reopen</strong>
-                            <p>{{ reopenRequired ? 'macOS applies these permissions after the app reopens.' : 'After both lists show A1152 Performance on, reopen the app if the shortcuts are still waiting.' }}</p>
+                            <strong>Reopen</strong>
+                            <p>{{ reopenRequired ? 'macOS applies these permissions after the app reopens.' : 'After both lists accept this copy, reopen the app if the shortcuts are still waiting.' }}</p>
                           </div>
                           @if (reopenRequired) {
                             <button type="button" (click)="reopenForPermissions()">Reopen A1152 Performance</button>
