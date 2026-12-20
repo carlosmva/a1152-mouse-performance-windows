@@ -206,7 +206,8 @@ export class MouseViewComponent implements OnInit, OnDestroy {
   }
 
   private sensorGeometry(side: number): THREE.BufferGeometry {
-    const geometry = new THREE.SphereGeometry(1.012, 40, 24, side < 0 ? Math.PI : 0, Math.PI, 0.12, 0.78);
+    // This view faces the mouse from the front-right, so the left sensor is the +X half.
+    const geometry = new THREE.SphereGeometry(1.012, 40, 24, side < 0 ? Math.PI / 2 : -Math.PI / 2, Math.PI, 0.12, 0.78);
     const position = geometry.attributes['position'];
     for (let i = 0; i < position.count; i += 1) {
       let x = position.getX(i) * 0.845;

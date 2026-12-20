@@ -255,6 +255,7 @@ input[type="range"]:focus { box-shadow: none; }
 .drag-handle { position: absolute; inset: 0; z-index: 0; cursor: move; }
 .chrome button { cursor: pointer; }
 .header-actions { display: flex; align-items: center; gap: 12px; }
+.coffee-link { color: var(--accent-hi); white-space: nowrap; }
 .auth-pill { max-width: 280px; overflow: hidden; text-overflow: ellipsis; color: var(--accent-dim); }
 .auth-pill.connected { color: var(--accent-hi); }
 .crt-badge, .crt-base {

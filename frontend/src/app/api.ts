@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 import { AppState, GestureEvent, MouseLive, Settings, SystemMouse } from './models';
 
@@ -121,4 +122,13 @@ export async function liveMouse(): Promise<MouseLive> {
     return { left: false, right: false, middle: false, squeeze: false, scroll: false, hid: false, measuredHz: 0 };
   }
   return invoke<MouseLive>('live_mouse');
+}
+
+export async function openCoffee(): Promise<void> {
+  const url = 'https://buymeacoffee.com/carlosx';
+  if (!isDesktop()) {
+    window.open(url, '_blank', 'noopener');
+    return;
+  }
+  await invoke('open_coffee');
 }

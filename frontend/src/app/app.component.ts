@@ -1,7 +1,7 @@
 import { Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
 import { MouseViewComponent } from './mouse-view.component';
 import { ACCENTS, Accent, applyAccent, saveAccent } from './accent';
-import { commitSettings, guidePermission, isDesktop, loadState, onPointer, reopenApp, windowCommand } from './api';
+import { commitSettings, guidePermission, isDesktop, loadState, onPointer, openCoffee, reopenApp, windowCommand } from './api';
 import artwork from './cursor-art.json';
 import { guideRadius, measureTrace, recommend } from './tracking';
 import type { Point, TraceResult, TrackingSettings } from './tracking';
@@ -418,6 +418,14 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async closeWindow(): Promise<void> { await windowCommand('window_close'); }
+
+  async openCoffee(): Promise<void> {
+    try {
+      await openCoffee();
+    } catch (error) {
+      this.status = error instanceof Error ? error.message : 'Could not open the coffee page';
+    }
+  }
   async minimizeWindow(): Promise<void> { await windowCommand('window_minimize'); }
   async toggleMaximize(): Promise<void> { this.maximized = await windowCommand('window_toggle_maximize'); }
 

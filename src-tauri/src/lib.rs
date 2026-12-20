@@ -47,7 +47,8 @@ pub fn run() {
             commit_settings,
             guide_permission,
             reopen_app,
-            live_mouse
+            live_mouse,
+            open_coffee
         ])
         .setup(|app| {
             let path = settings_path(app.handle())?;
@@ -270,6 +271,23 @@ fn reopen_app(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn live_mouse(app: AppHandle) -> hook::MouseLive {
     app.state::<Core>().hook.live()
+}
+
+#[tauri::command]
+fn open_coffee() -> Result<(), String> {
+    const URL: &str = "https://buymeacoffee.com/carlosx";
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open").arg(URL).status();
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("cmd").args(["/C", "start", "", URL]).status();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let status = Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "Opening a browser is not available."));
+    let status = status.map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Could not open the coffee page.".into())
+    }
 }
 
 #[tauri::command]

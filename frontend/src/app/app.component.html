@@ -16,6 +16,7 @@
         </div>
         <div class="chrome-gap" data-tauri-drag-region></div>
         <div class="header-actions">
+          <button class="coffee-link" type="button" (click)="openCoffee()">Buy me a coffee</button>
           <span class="auth-pill" [class.connected]="keysLive">
             {{ needsPermissions ? 'NEEDS ACCESS' : (keysLive ? 'KEYS LIVE' : 'KEYS OFF') }}
           </span>
